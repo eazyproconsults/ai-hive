@@ -119,6 +119,21 @@ await test('permissions: ask mode routes Claude to the approval pop-up; allow-ev
   assert.equal(describeRequest('WebSearch', { query: 'news' }).title, 'search the web');
 });
 
+await test('Windows: npm .cmd launchers are started directly (no cmd.exe mangling quotes)', async () => {
+  const { windowsTarget } = await import('../src/agents.js');
+  const shim = (target) => `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`;
+  const args = ['exec', '-c', 'mcp_servers.hive.args=["C:\\\\Users\\\\me\\\\hive.js","mcp"]', '-'];
+  const codex = windowsTarget('C:\\Users\\me\\.ai-hive\\tools\\node_modules\\.bin\\codex.cmd', args, () => shim('..\\@openai\\codex\\bin\\codex.js'));
+  assert.equal(codex.shell, false);
+  assert.equal(codex.file, process.execPath);
+  assert.deepEqual(codex.args, ['C:\\Users\\me\\.ai-hive\\tools\\node_modules\\@openai\\codex\\bin\\codex.js', ...args], 'arguments passed through untouched');
+  const claude = windowsTarget('C:\\npm\\claude.cmd', ['-p'], () => shim('node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'));
+  assert.deepEqual([claude.file, claude.args, claude.shell], ['C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe', ['-p'], false]);
+  const odd = windowsTarget('C:\\x\\tool.bat', ['a b', 'say "hi"'], () => 'echo nothing useful');
+  assert.equal(odd.shell, true);
+  assert.deepEqual(odd.args, ['"a b"', '"say \\"hi\\""']);
+});
+
 await test('parses handoff and verdict', () => {
   const h = parseHandoff('work\n## HANDOFF\nstatus: partial\nsummary: did A\nnext_steps: do B\nmemory:\n- fact one\n- <durable fact worth remembering, or leave empty>\n');
   assert.deepEqual([h.status, h.summary, h.next, h.memory], ['partial', 'did A', 'do B', ['fact one']]);

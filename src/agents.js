@@ -58,7 +58,7 @@ export function defaultConfig() {
 const LIMIT_RE =
   /usage limit|rate[ _-]?limit|quota|resource[_ ]exhausted|\b429\b|too many requests|limit reached|exceeded your|out of credits|credit balance is too low|hit your (usage )?limit|try again (at|in|later)/i;
 const AUTH_RE =
-  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login/i;
+  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login|set an auth method|api key not valid/i;
 
 // Find a CLI: first on your PATH, then in the copy Hive installed for you (~/.ai-hive/tools).
 const resolved = new Map();
@@ -74,6 +74,38 @@ export function resolveCommand(cmd) {
 }
 
 export const isInstalled = (cmd) => !!resolveCommand(cmd);
+
+/**
+ * How to start a CLI without a shell. On Windows the npm launchers are .cmd files, and running them
+ * through cmd.exe strips quotes and breaks arguments (paths, JSON). So we read the launcher and start
+ * the program it points to directly: `node <script>` or the .exe.
+ */
+export function spawnTarget(cmd, args) {
+  if (process.platform !== 'win32') return { file: cmd, args, shell: false };
+  let full = cmd;
+  if (!path.isAbsolute(full)) {
+    const r = spawnSync('where', [cmd], { encoding: 'utf8' });
+    full = (r.stdout || '').split(/\r?\n/).map((x) => x.trim()).find((x) => /\.(cmd|bat|exe)$/i.test(x)) || cmd;
+  }
+  return windowsTarget(full, args);
+}
+
+export function windowsTarget(full, args, read = (f) => fs.readFileSync(f, 'utf8')) {
+  if (/\.exe$/i.test(full)) return { file: full, args, shell: false };
+  if (/\.(cmd|bat)$/i.test(full)) {
+    try {
+      const hits = [...read(full).matchAll(/"%~?dp0%?\\([^"%*]+?\.(?:js|mjs|cjs|exe))"/gi)].map((m) => m[1]).filter((x) => !/(^|\\)node\.exe$/i.test(x));
+      const rel = hits[hits.length - 1];
+      if (rel) {
+        const target = path.win32.resolve(path.win32.dirname(full), rel);
+        return /\.exe$/i.test(target) ? { file: target, args, shell: false } : { file: process.execPath, args: [target, ...args], shell: false };
+      }
+    } catch {}
+  }
+  // Last resort: go through cmd.exe, quoting every argument.
+  const q = (a) => (/[\s"&|<>^()%!]/.test(a) ? `"${String(a).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"` : a);
+  return { file: full, args: args.map(q), shell: true };
+}
 
 function fill(args, vars) {
   return args.map((a) => a.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
@@ -264,6 +296,8 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     ...(agentCfg.env || {}),
     HIVE_DIR: hiveDir,
     HIVE_AGENT: name,
+    // Gemini refuses to run in the background in a folder it hasn't been told to trust; this is your project folder.
+    GEMINI_CLI_TRUST_WORKSPACE: 'true',
     HIVE_DEPTH: String(Number(process.env.HIVE_DEPTH || 0) + 1),
   };
   const started = Date.now();
@@ -271,7 +305,8 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(resolveCommand(agentCfg.command) || agentCfg.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+      const t = spawnTarget(resolveCommand(agentCfg.command) || agentCfg.command, args);
+      child = spawn(t.file, t.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: t.shell, windowsHide: true });
     } catch (e) {
       return resolve({ ok: false, kind: 'missing', text: '', tokens: 0, raw: '', stderr: String(e), durationMs: 0 });
     }

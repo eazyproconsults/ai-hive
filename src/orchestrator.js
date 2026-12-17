@@ -200,8 +200,10 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
     if (signal?.aborted) return { agent: null, result: null, failures, cancelled: true, error: 'Stopped by you' };
     const agent = pickAgent(store, { prefer, exclude: tried });
     if (!agent) {
-      const why = cfg.order.map((n) => `${n}: ${agentStatus(store, n).reason}`).join('; ');
-      if (taskId) addMessage(store, taskId, { role: 'assistant', agent: 'hive', kind: 'event', status: 'blocked', text: `No AI is available right now (${why}).` });
+      const failed = new Map(failures.map((f) => [f.agent, f.kind]));
+      const why = cfg.order.map((n) => `${n}: ${failed.has(n) ? `failed just now (${failed.get(n)})` : agentStatus(store, n).reason}`).join('; ');
+      const tip = failures.some((f) => f.kind === 'error') ? ' Open "Details" on the messages above to see what each AI said.' : '';
+      if (taskId) addMessage(store, taskId, { role: 'assistant', agent: 'hive', kind: 'event', status: 'blocked', text: `No AI could finish this (${why}).${tip}` });
       return { agent: null, result: null, failures, error: `No AI available right now (${why})` };
     }
     const turn = buildPrompt(agent, previousFailure, { fresh: fresh.has(agent) });
@@ -257,7 +259,7 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
         agent,
         kind,
         status: result.kind,
-        text: result.ok ? stripHandoff(result.text) || h.summary || '(no reply text)' : `${explain}${result.text ? `\n\n${clipText(stripHandoff(result.text), 1500)}` : ''}${!result.text && result.stderr ? `\n\n${clipText(result.stderr.trim(), 800)}` : ''}`,
+        text: result.ok ? stripHandoff(result.text) || h.summary || '(no reply text)' : `${explain}${result.text ? `\n\n${clipText(stripHandoff(result.text), 1500)}` : ''}${result.stderr?.trim() ? `\n\n${clipText(result.stderr.trim(), 1500)}` : ''}`,
         handoff: result.ok ? { status: h.status, summary: h.summary, next: h.next } : null,
         verdict: kind === 'review' && result.ok ? parseVerdict(result.text) || 'APPROVE' : undefined,
         tokens: result.tokens,

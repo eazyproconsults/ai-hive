@@ -688,7 +688,12 @@ function messageHtml(m) {
     return `<div class="msg user"><div class="bubble"><div class="md">${md(text)}</div>${atts}</div></div>`;
   }
   if (m.agent === 'hive' || m.kind === 'event') return `<div class="event ${m.status === 'blocked' ? 'bad' : ''}">${esc(m.text)}</div>`;
-  if (m.status !== 'ok') return `<div class="event ${m.status === 'cancelled' ? '' : 'warn'}">${avatar(m.agent).replace('class="avatar"', 'class="avatar" style="display:inline-grid;width:18px;height:18px;font-size:10px;border-radius:5px;vertical-align:-4px;margin-right:4px"')}${esc(m.text.split('\n')[0])}</div>`;
+  if (m.status !== 'ok') {
+    const [first, ...rest] = m.text.split('\n');
+    const more = rest.join('\n').trim();
+    return `<div class="event ${m.status === 'cancelled' ? '' : 'warn'}" style="text-align:left">${avatar(m.agent).replace('class="avatar"', 'class="avatar" style="display:inline-grid;width:18px;height:18px;font-size:10px;border-radius:5px;vertical-align:-4px;margin-right:4px"')}${esc(first)}${
+      more ? `<details style="margin-top:4px"><summary>Details (what ${esc(name(m.agent))} said)</summary><pre style="max-width:640px">${esc(more)}</pre></details>` : ''}</div>`;
+  }
   const verdict = m.kind === 'review' ? (m.verdict === 'APPROVE' ? ' <span class="pill ok">approved</span>' : ' <span class="pill warn">changes requested</span>') : '';
   const partial = m.handoff?.status === 'partial' ? ' <span class="pill warn">not finished yet</span>' : m.handoff?.status === 'blocked' ? ' <span class="pill bad">needs you</span>' : '';
   return `<div class="msg assistant">${avatar(m.agent)}<div class="bubble">
