@@ -2,12 +2,11 @@
 // Sign-in always goes through each CLI's own official login, so your subscription is used.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openTerminal, stripAnsi } from './pty.js';
 import { HIVE_HOME, TOOLS_DIR, getSecrets, setSecret, secretEnv } from './home.js';
-import { resolveCommand, spawnTarget } from './agents.js';
+import { resolveCommand, clearCommandCache, spawnTarget } from './agents.js';
 
 export const PROVIDERS = {
   claude: {
@@ -33,33 +32,13 @@ export const PROVIDERS = {
   gemini: {
     label: 'Gemini',
     company: 'Google',
-    pkg: '@google/gemini-cli',
-    command: 'gemini',
-    plan: 'Any Google account (free tier included)',
+    command: 'agy',
+    plan: 'Any Google account via Antigravity CLI (free tier included)',
     keyLabel: 'Gemini API key',
     keyUrl: 'https://aistudio.google.com/apikey',
     keyPattern: /^AI/,
   },
 };
-
-const GEMINI_HOME = () => path.join(os.homedir(), '.gemini');
-
-function geminiActiveAccount() {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(GEMINI_HOME(), 'google_accounts.json'), 'utf8')).active || null;
-  } catch {
-    return null;
-  }
-}
-
-function hasGeminiOauth() {
-  if (fs.existsSync(path.join(GEMINI_HOME(), 'oauth_creds.json'))) return true;
-  return process.env.GEMINI_FORCE_ENCRYPTED_FILE_STORAGE === 'true' && !!geminiActiveAccount();
-}
-
-function clearGeminiOauthFiles() {
-  for (const f of ['oauth_creds.json', 'google_accounts.json']) fs.rmSync(path.join(GEMINI_HOME(), f), { force: true });
-}
 
 // Run a command to completion: { code, out }
 function run(command, args, { input, timeoutMs = 20000, env } = {}) {
@@ -88,33 +67,6 @@ function run(command, args, { input, timeoutMs = 20000, env } = {}) {
     child.stdin.end(input ?? '');
   });
 }
-
-function mergeGeminiSettings(fn) {
-  fs.mkdirSync(GEMINI_HOME(), { recursive: true });
-  const file = path.join(GEMINI_HOME(), 'settings.json');
-  let s = {};
-  if (fs.existsSync(file)) {
-    try {
-      s = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return; // not plain JSON (e.g. has comments): leave the person's file alone
-    }
-  }
-  if (fn(s) === false) return;
-  fs.writeFileSync(file, JSON.stringify(s, null, 2));
-}
-
-const setGeminiAuthType = (type) =>
-  mergeGeminiSettings((s) => {
-    if (type) {
-      s.security ||= {};
-      s.security.auth ||= {};
-      s.security.auth.selectedType = type;
-    } else if (s.security?.auth) {
-      delete s.security.auth.selectedType;
-    }
-    delete s.selectedAuthType;
-  });
 
 // ---------------- status ----------------
 
@@ -158,31 +110,12 @@ export async function accountStatus(name) {
     return { ...withVersion, signedIn: false, detail: 'Not signed in' };
   }
 
-  // gemini has no status command: look at its credential files
-  if (key) {
-    // Ensure Gemini uses the stored API key rather than a leftover Google OAuth setting.
-    mergeGeminiSettings((s) => {
-      if (s.security?.auth?.selectedType === 'gemini-api-key' && !s.selectedAuthType) return false;
-      s.security ||= {};
-      s.security.auth ||= {};
-      s.security.auth.selectedType = 'gemini-api-key';
-      delete s.selectedAuthType;
-    });
-    return { ...withVersion, signedIn: true, method: 'API key', detail: `API key …${key.slice(-4)}` };
-  }
-  if (hasGeminiOauth()) {
-    // Signed in with Google, but Gemini also needs its settings to say so to run in the background
-    // (including repairing a stale gemini-api-key setting left over from a removed key).
-    mergeGeminiSettings((s) => {
-      const cur = s.security?.auth?.selectedType || s.selectedAuthType;
-      if (cur && !(cur === 'gemini-api-key' && !process.env.GEMINI_API_KEY)) return false;
-      s.security ||= {};
-      s.security.auth ||= {};
-      s.security.auth.selectedType = 'oauth-personal';
-      delete s.selectedAuthType;
-    });
-    const who = geminiActiveAccount();
-    return { ...withVersion, signedIn: true, method: 'Google account', detail: who ? `Signed in as ${who}` : 'Signed in with Google' };
+  // Gemini via Antigravity CLI (`agy`): supports API key or Google account (`agy login --status`).
+  if (key) return { ...withVersion, signedIn: true, method: 'API key', detail: `API key …${key.slice(-4)}` };
+  const r = await run(cmd, ['login', '--status']);
+  if (r.code === 0 && !/not (signed|logged) in/i.test(r.out)) {
+    const email = r.out.match(/[\w.+-]+@[\w.-]+\.\w+/)?.[0];
+    return { ...withVersion, signedIn: true, method: 'Google account', detail: email ? `Signed in as ${email}` : 'Signed in with Google' };
   }
   return { ...withVersion, signedIn: false, detail: 'Not signed in' };
 }
@@ -268,16 +201,28 @@ function finish(s, status, message) {
 export async function startInstall(agent) {
   const p = PROVIDERS[agent];
   const s = newSession(agent, 'install');
-  fs.mkdirSync(TOOLS_DIR, { recursive: true });
-  if (!fs.existsSync(path.join(TOOLS_DIR, 'package.json'))) fs.writeFileSync(path.join(TOOLS_DIR, 'package.json'), '{"name":"hive-tools","private":true}');
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const child = spawn(npm, ['install', '--no-fund', '--no-audit', `${p.pkg}@latest`], { cwd: TOOLS_DIR, shell: process.platform === 'win32' });
+  fs.mkdirSync(HIVE_HOME, { recursive: true });
+  let child;
+  if (agent === 'gemini') {
+    // Official Google Antigravity CLI (`agy`) native installer — replaces retired personal Gemini CLI login.
+    if (process.platform === 'win32') {
+      child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://antigravity.google/cli/install.ps1 | iex'], { cwd: HIVE_HOME, windowsHide: true });
+    } else {
+      child = spawn('bash', ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'], { cwd: HIVE_HOME });
+    }
+  } else {
+    fs.mkdirSync(TOOLS_DIR, { recursive: true });
+    if (!fs.existsSync(path.join(TOOLS_DIR, 'package.json'))) fs.writeFileSync(path.join(TOOLS_DIR, 'package.json'), '{"name":"hive-tools","private":true}');
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    child = spawn(npm, ['install', '--no-fund', '--no-audit', `${p.pkg}@latest`], { cwd: TOOLS_DIR, shell: process.platform === 'win32' });
+  }
   s.term = { kill: () => child.kill() };
   child.stdout.on('data', (d) => absorb(s, d));
   child.stderr.on('data', (d) => absorb(s, d));
-  child.on('error', (e) => finish(s, 'failed', `Could not run npm: ${e.message}. Is Node.js installed?`));
+  child.on('error', (e) => finish(s, 'failed', `Install could not start: ${e.message}`));
   child.on('close', (code) => {
     s.urls = [];
+    clearCommandCache(p.command);
     if (code === 0 && resolveCommand(p.command)) {
       for (const k of Object.keys(versionCache)) delete versionCache[k];
       finish(s, 'success', `${p.label} installed`);
@@ -296,15 +241,7 @@ export async function startLogin(agent) {
   const env = {};
   if (agent === 'claude') args = ['auth', 'login'];
   if (agent === 'codex') args = ['login'];
-  if (agent === 'gemini') {
-    // Gemini signs in on its first interactive start. Force manual code flow (NO_BROWSER=true) so
-    // desktop OSes skip the interactive TUI consent screen and print the Google sign-in link + code prompt.
-    clearGeminiOauthFiles();
-    setGeminiAuthType('oauth-personal');
-    env.NO_BROWSER = 'true';
-    env.GEMINI_CLI_TRUST_WORKSPACE = 'true';
-    args = [];
-  }
+  if (agent === 'gemini') args = ['login', '--no-browser'];
   // a subscription login replaces any stored API key for this AI
   if (agent !== 'codex') setSecret(agent, null);
 
@@ -327,7 +264,7 @@ export async function startLogin(agent) {
     const st = await accountStatus(agent).catch(() => null);
     if (st?.signedIn) finish(s, 'success', st.detail || 'Signed in');
     else if (s.term.mode === 'pipe' && /non-interactive|manual authorization/i.test(s.output)) {
-      finish(s, 'failed', `Could not open an interactive terminal for ${p.label}. Run "${p.command}" once in your terminal to sign in, or use an API key.`);
+      finish(s, 'failed', `Could not open an interactive terminal for ${p.label}. Run "${p.command} login" once in your terminal to sign in, or use an API key.`);
     } else finish(s, 'failed', code === 0 ? 'Sign-in did not complete. Try again.' : `Sign-in stopped (exit ${code}). See details.`);
   });
   return getSession(s.id);
@@ -361,7 +298,6 @@ export async function saveApiKey(agent, key) {
     if (r.code !== 0) throw new Error(r.out || 'Codex rejected the key');
   } else {
     setSecret(agent, { apiKey: key });
-    if (agent === 'gemini') setGeminiAuthType('gemini-api-key');
   }
   return accountStatus(agent);
 }
@@ -371,10 +307,7 @@ export async function signOut(agent) {
   setSecret(agent, null);
   if (agent === 'claude' && cmd) await run(cmd, ['auth', 'logout']);
   if (agent === 'codex' && cmd) await run(cmd, ['logout']);
-  if (agent === 'gemini') {
-    clearGeminiOauthFiles();
-    setGeminiAuthType(null);
-  }
+  if (agent === 'gemini' && cmd) await run(cmd, ['logout']);
   return accountStatus(agent);
 }
 

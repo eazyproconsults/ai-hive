@@ -409,7 +409,7 @@ function accountCard(a) {
 
   let body = '';
   if (running && sess.kind === 'install') {
-    body = `<p>Installing ${esc(a.label)}… this usually takes under a minute.</p>
+    body = `<p>Installing ${esc(a.label)}… this usually takes a minute or two.</p>
       <details><summary>Details</summary><pre>${esc(sess.output.slice(-3000) || 'Starting…')}</pre></details>`;
   } else if (running && sess.kind === 'login') {
     const url = sess.urls[sess.urls.length - 1];

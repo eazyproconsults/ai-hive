@@ -1,7 +1,7 @@
 // Turn a folder into a Hive project: .hive/ (tasks + memory) and MCP wiring for all three AIs.
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultConfig, writeMcpConfig, HIVE_BIN } from './agents.js';
+import { defaultConfig, writeMcpConfig, writeAgyMcpConfig, HIVE_BIN } from './agents.js';
 import { registerProject } from './home.js';
 
 export function initProject(dir, name) {
@@ -12,8 +12,9 @@ export function initProject(dir, name) {
   const cfgPath = path.join(hive, 'config.json');
   if (!fs.existsSync(cfgPath)) fs.writeFileSync(cfgPath, JSON.stringify(defaultConfig(), null, 2));
   writeMcpConfig(hive);
+  writeAgyMcpConfig(root, hive);
 
-  // Gemini reads project MCP servers from .gemini/settings.json
+  // Legacy Gemini CLI reads project MCP servers from .gemini/settings.json
   const gset = path.join(root, '.gemini', 'settings.json');
   fs.mkdirSync(path.dirname(gset), { recursive: true });
   let g = {};

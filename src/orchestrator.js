@@ -2,7 +2,7 @@
 // has a different AI review the result, and keeps each task as a conversation
 // that any AI can continue.
 import crypto from 'node:crypto';
-import { runAgent, isInstalled, parseResetTime } from './agents.js';
+import { runAgent, isInstalled, parseResetTime, migrateAgentConfig } from './agents.js';
 import { snapshot, diff } from './files.js';
 import { Store, newId, now, projectRoot } from './store.js';
 
@@ -12,7 +12,7 @@ const log = (...a) => process.env.HIVE_QUIET || console.error(...a);
 
 export function agentStatus(store, name) {
   const cfg = store.config();
-  const a = cfg.agents[name];
+  const a = migrateAgentConfig(name, cfg.agents[name]);
   if (!a) return { name, available: false, reason: 'not configured' };
   if (!a.enabled) return { name, available: false, reason: 'disabled' };
   const u = store.usage()[name] || { tokens: 0, calls: 0 };

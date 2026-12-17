@@ -138,7 +138,7 @@ await test('Windows: npm .cmd launchers are started directly (no cmd.exe manglin
 });
 
 await test('failures show the AI tool real error, not harmless terminal warnings', async () => {
-  const { parseOutput, cleanLines, sessionArgs, classifyFailure } = await import('../src/agents.js');
+  const { parseOutput, cleanLines, sessionArgs, classifyFailure, migrateAgentConfig, defaultConfig } = await import('../src/agents.js');
   const { extractLoginUrls } = await import('../src/accounts.js');
   const out = [
     { type: 'init', session_id: 'g1' },
@@ -148,12 +148,34 @@ await test('failures show the AI tool real error, not harmless terminal warnings
   const r = parseOutput(out);
   assert.equal(r.isError, true);
   assert.equal(r.errorText, 'Model gemini-x is not available for your account');
-  assert.deepEqual(cleanLines('Warning: Windows 10 detected. Some UI features like smooth scrolling may be degraded. Windows 11 is recommended for the best experience.\nWarning: 256-color support not detected. Using a terminal with at least 256-color support is recommended for a better visual experience.\nWarning: True color (24-bit) support not detected.\nYOLO mode is enabled. All tool calls will be automatically approved.\n\x1b[31mReal problem here\x1b[0m'), ['Real problem here']);
+  // Antigravity CLI (agy) stream-json success + error + activity
+  const agyOut = [
+    { event: 'init', conversation_id: 'c-123', init: { model: 'gemini-4-neon-high' } },
+    { event: 'step_update', step_update: { conversation_id: 'c-123', step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'npm test' } } } },
+    { event: 'step_update', step_update: { conversation_id: 'c-123', step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'npm test' }, output: 'ok' } } },
+    { event: 'step_update', step_update: { conversation_id: 'c-123', step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Hel' } },
+    { event: 'step_update', step_update: { conversation_id: 'c-123', step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: 'lo' } },
+    { event: 'result', result: { conversation_id: 'c-123', status: 'SUCCESS', response: 'Hello', num_turns: 1, usage: { input_tokens: 40, output_tokens: 10, total_tokens: 50 } } },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  const agyParsed = parseOutput(agyOut);
+  assert.deepEqual([agyParsed.text, agyParsed.tokens, agyParsed.sessionId, agyParsed.isError], ['Hello', 50, 'c-123', false]);
+  const agyLines = [];
+  const ap = createActivityParser({ cwd: '/proj', onLine: (l) => agyLines.push(l.text) });
+  ap.push(agyOut + '\n');
+  ap.end();
+  assert.deepEqual(agyLines, ['Started (gemini-4-neon-high)', 'Running: npm test', 'Hello', 'Finished']);
+  const agyErr = parseOutput(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'Authentication required' } }));
+  assert.deepEqual([agyErr.isError, agyErr.errorText], [true, 'Authentication required']);
+  assert.deepEqual(cleanLines('Warning: Windows 10 detected. Some UI features like smooth scrolling may be degraded. Windows 11 is recommended for the best experience.\nWarning: 256-color support not detected. Using a terminal with at least 256-color support is recommended for a better visual experience.\nWarning: True color (24-bit) support not detected.\nRipgrep is not available. Falling back to GrepTool.\nYOLO mode is enabled. All tool calls will be automatically approved.\n\x1b[31mReal problem here\x1b[0m'), ['Real problem here']);
   assert.equal(classifyFailure('When using Gemini API, you must specify the GEMINI_API_KEY environment variable.'), 'auth');
   assert.equal(classifyFailure('Authentication consent could not be obtained.'), 'auth');
+  assert.equal(classifyFailure('This client is no longer supported for Gemini Code Assist for individuals.'), 'auth');
   assert.equal(classifyFailure('Token has been expired or revoked'), 'auth');
-  assert.deepEqual(sessionArgs('gemini', ['--output-format', 'stream-json'], { id: 'g1', resume: false }), ['--output-format', 'stream-json']);
-  assert.deepEqual(sessionArgs('gemini', ['--output-format', 'stream-json'], { id: 'g1', resume: true }), ['--output-format', 'stream-json', '--resume', 'g1']);
+  assert.deepEqual(sessionArgs('gemini', defaultConfig().agents.gemini.args, { id: 'c-1', resume: false }), defaultConfig().agents.gemini.args);
+  assert.ok(sessionArgs('gemini', defaultConfig().agents.gemini.args, { id: 'c-1', resume: true }).join(' ').includes('--conversation c-1'));
+  const migrated = migrateAgentConfig('gemini', { enabled: true, command: 'gemini', args: ['--output-format', 'stream-json', '--yolo'] });
+  assert.equal(migrated.command, 'agy');
+  assert.ok(migrated.args.includes('--input-format') && migrated.args.includes('--dangerously-skip-permissions'));
   const wrapped = 'Terms: https://geminicli.com/docs/resources/tos-privacy/\n\nhttps://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode\n&state=abc123&client_id=test.apps.googleusercontent.com\n\nEnter the authorization code: ';
   assert.deepEqual(extractLoginUrls(wrapped), ['https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&state=abc123&client_id=test.apps.googleusercontent.com']);
 });
@@ -460,23 +482,23 @@ await test('web app: sign in to Claude (code), Codex (auto) and Gemini (code), A
     s = await waitFor(s.id, (x) => x.status !== 'running', 'codex done');
     assert.equal(s.status, 'success', s.output);
 
-    // Gemini: link + authorization code; the interactive process is stopped after success
+    // Gemini (via Antigravity CLI `agy`): link + authorization code, then connection test
     s = (await call('POST', '/api/accounts/gemini/login')).body;
     s = await waitFor(s.id, (x) => x.urls.length && x.needsCode, 'gemini link');
     assert.match(s.urls[0], /^https:\/\/accounts\.google\.com\/.*client_id=681255809395-/);
     await call('POST', `/api/sessions/${s.id}/input`, { text: '4/GOOGLECODE' });
     s = await waitFor(s.id, (x) => x.status !== 'running', 'gemini done');
     assert.equal(s.status, 'success', s.output);
-    const gset = JSON.parse(fs.readFileSync(path.join(fakeHome, '.gemini', 'settings.json'), 'utf8'));
-    assert.equal(gset.security.auth.selectedType, 'oauth-personal');
-    await sleep(500);
-    const pid = Number(fs.readFileSync(path.join(homes.get(dir), 'fake-gemini-pid'), 'utf8'));
-    const state = (() => { try { return fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/State:\s+(\w)/)[1]; } catch { return 'gone'; } })();
-    assert.ok(['gone', 'Z', 'X'].includes(state), 'gemini sign-in process should be stopped (Z = stopped, waiting to be cleaned up), got ' + state);
+    assert.match(s.message, /me@gmail.com/);
 
     accts = (await call('GET', '/api/accounts')).body;
     assert.deepEqual(accts.map((a) => a.signedIn), [true, true, true]);
     assert.equal(accts[2].detail, 'Signed in as me@gmail.com');
+
+    // Connection test via agy stream-json (Google account)
+    let gt = (await call('POST', '/api/accounts/gemini/test')).body;
+    assert.deepEqual([gt.ok, gt.reply.trim(), gt.tokens], [true, 'OK', 15]);
+    assert.ok(fs.existsSync(path.join(dir, '.agents', 'mcp_config.json')), 'initProject writes .agents/mcp_config.json for agy');
 
     // wrong code → failure is reported, not a hang
     await call('POST', '/api/accounts/claude/logout');
@@ -493,20 +515,16 @@ await test('web app: sign in to Claude (code), Codex (auto) and Gemini (code), A
     if (process.platform !== 'win32') assert.equal(fs.statSync(secrets).mode & 0o777, 0o600);
     assert.equal((await call('POST', '/api/accounts/codex/apikey', { key: 'bad' })).status, 500);
 
-    // sign out clears Gemini selectedType; stale gemini-api-key is repaired if oauth_creds.json exists
+    // sign out via `agy logout`, then connect and test Gemini via API key (--settings modelProvider=gemini)
     await call('POST', '/api/accounts/gemini/logout');
     accts = (await call('GET', '/api/accounts')).body;
     assert.equal(accts[2].signedIn, false);
-    const gsetAfterLogout = JSON.parse(fs.readFileSync(path.join(fakeHome, '.gemini', 'settings.json'), 'utf8'));
-    assert.equal(gsetAfterLogout.security?.auth?.selectedType, undefined);
     // router learned that gemini needs a login
     assert.equal(json(dir, 'usage.json').gemini.needsLogin, true);
-    // stale gemini-api-key setting gets repaired when oauth_creds.json is present without a stored key
-    fs.writeFileSync(path.join(fakeHome, '.gemini', 'settings.json'), JSON.stringify({ security: { auth: { selectedType: 'gemini-api-key' } } }));
-    fs.writeFileSync(path.join(fakeHome, '.gemini', 'oauth_creds.json'), '{}');
-    accts = (await call('GET', '/api/accounts')).body;
-    assert.equal(accts[2].signedIn, true);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(fakeHome, '.gemini', 'settings.json'), 'utf8')).security.auth.selectedType, 'oauth-personal');
+    const gk = (await call('POST', '/api/accounts/gemini/apikey', { key: 'AIza-test-9876' })).body;
+    assert.deepEqual([gk.signedIn, gk.method, gk.detail], [true, 'API key', 'API key …9876']);
+    gt = (await call('POST', '/api/accounts/gemini/test')).body;
+    assert.deepEqual([gt.ok, gt.reply.trim(), gt.tokens], [true, 'OK', 15]);
   } finally {
     child.kill();
   }
