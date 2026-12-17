@@ -141,6 +141,11 @@ export function parseOutput(stdout) {
   let sawTokens = false;
   let isError = false;
   let sessionId = null;
+  const errors = [];
+  const noteError = (e) => {
+    const m = typeof e === 'string' ? e : e?.message || e?.error?.message || (e ? JSON.stringify(e) : '');
+    if (m && !errors.includes(m)) errors.push(String(m).slice(0, 1500));
+  };
   const addTokens = (n) => {
     if (typeof n === 'number' && n > 0) {
       tokens += n;
@@ -150,6 +155,11 @@ export function parseOutput(stdout) {
 
   let geminiStreamText = '';
   for (const o of objs) {
+    // Error events from any CLI: keep their message so the person can see why it stopped
+    if (o.type === 'error') noteError(o.message || o.error || o);
+    if (o.type === 'turn.failed') noteError(o.error || 'The turn failed');
+    if (o.msg?.type === 'error') noteError(o.msg.message);
+    if (o.type === 'result' && (o.status === 'error' || o.is_error) && o.error) noteError(o.error);
     // Gemini CLI (stream-json): assistant message chunks, then {type:"result", status, stats:{total_tokens}}
     if (o.type === 'message' && o.role === 'assistant') {
       geminiStreamText += o.content || '';
@@ -198,7 +208,7 @@ export function parseOutput(stdout) {
     }
     if (o.msg?.type === 'error') isError = true;
   }
-  return { text: text ?? (geminiStreamText || stdout.trim()), tokens: sawTokens ? tokens : null, isError, sessionId, structured: true };
+  return { text: text ?? (geminiStreamText || stdout.trim()), tokens: sawTokens ? tokens : null, isError, sessionId, structured: true, errorText: errors.join('\n') };
 }
 
 // Try to read a reset time from a limit message, e.g. Claude's "limit reached|1734567890".
@@ -212,6 +222,11 @@ export function parseResetTime(message, cooldownMinutes) {
   }
   return new Date(Date.now() + cooldownMinutes * 60000);
 }
+
+// Harmless lines the CLIs print (terminal warnings etc.); never shown as the reason something failed.
+const NOISE = /^(warning: windows 10 detected|warning: 256-color|yolo mode is enabled|loaded cached credentials|data collection is disabled|approval mode overridden|.*some ui features like smooth scrolling|.*is recommended for (the best|a better) (visual )?experience)/i;
+export const isNoise = (line) => NOISE.test(String(line).trim());
+export const cleanLines = (s) => String(s || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !isNoise(l));
 
 export function classifyFailure(text) {
   if (LIMIT_RE.test(text)) return 'limit';
@@ -361,8 +376,13 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
       if (cancelled) return resolve({ ...base, ok: false, kind: 'cancelled' });
       if (timedOut) return resolve({ ...base, ok: false, kind: 'timeout' });
       if (code === 0 && !parsed.isError) return resolve({ ...base, ok: true, kind: 'ok' });
-      const blob = `${parsed.text}\n${stderr}\n${stdout.slice(-4000)}`;
-      resolve({ ...base, ok: false, kind: classifyFailure(blob), exitCode: code });
+      const blob = `${parsed.text}\n${parsed.errorText || ''}\n${stderr}\n${stdout.slice(-4000)}`;
+      // The best explanation we have, in the AI tool's own words
+      const plain = stdout.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('{'));
+      const detail =
+        [parsed.errorText, cleanLines(stderr).slice(-15).join('\n'), cleanLines(plain.join('\n')).slice(-10).join('\n')].filter(Boolean).join('\n\n') ||
+        `It stopped (exit code ${code}) without saying why.`;
+      resolve({ ...base, ok: false, kind: classifyFailure(blob), exitCode: code, detail });
     });
 
     child.stdin.on('error', () => {});

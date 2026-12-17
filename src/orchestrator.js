@@ -259,7 +259,7 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
         agent,
         kind,
         status: result.kind,
-        text: result.ok ? stripHandoff(result.text) || h.summary || '(no reply text)' : `${explain}${result.text ? `\n\n${clipText(stripHandoff(result.text), 1500)}` : ''}${result.stderr?.trim() ? `\n\n${clipText(result.stderr.trim(), 1500)}` : ''}`,
+        text: result.ok ? stripHandoff(result.text) || h.summary || '(no reply text)' : `${explain}${result.text ? `\n\n${clipText(stripHandoff(result.text), 1500)}` : ''}${result.detail ? `\n\n${clipText(result.detail, 2000)}` : ''}`,
         handoff: result.ok ? { status: h.status, summary: h.summary, next: h.next } : null,
         verdict: kind === 'review' && result.ok ? parseVerdict(result.text) || 'APPROVE' : undefined,
         tokens: result.tokens,

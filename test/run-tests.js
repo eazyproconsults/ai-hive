@@ -137,6 +137,19 @@ await test('Windows: npm .cmd launchers are started directly (no cmd.exe manglin
   assert.deepEqual(odd.args, ['"a b"', '"say \\"hi\\""']);
 });
 
+await test('failures show the AI tool real error, not harmless terminal warnings', async () => {
+  const { parseOutput, cleanLines } = await import('../src/agents.js');
+  const out = [
+    { type: 'init', session_id: 'g1' },
+    { type: 'error', severity: 'error', message: 'Model gemini-x is not available for your account' },
+    { type: 'result', status: 'error', error: { type: 'FatalModelError', message: 'Model gemini-x is not available for your account' }, stats: { total_tokens: 0 } },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  const r = parseOutput(out);
+  assert.equal(r.isError, true);
+  assert.equal(r.errorText, 'Model gemini-x is not available for your account');
+  assert.deepEqual(cleanLines('Warning: Windows 10 detected. Some UI features like smooth scrolling may be degraded. Windows 11 is recommended for the best experience.\nWarning: 256-color support not detected. Using a terminal with at least 256-color support is recommended for a better visual experience.\nYOLO mode is enabled. All tool calls will be automatically approved.\nReal problem here'), ['Real problem here']);
+});
+
 await test('parses handoff and verdict', () => {
   const h = parseHandoff('work\n## HANDOFF\nstatus: partial\nsummary: did A\nnext_steps: do B\nmemory:\n- fact one\n- <durable fact worth remembering, or leave empty>\n');
   assert.deepEqual([h.status, h.summary, h.next, h.memory], ['partial', 'did A', 'do B', ['fact one']]);

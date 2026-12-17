@@ -629,7 +629,9 @@ function md(src) {
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<i>$2</i>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    // links to files in the project, e.g. [the brief](./notes/brief.md): open them on the computer
+    .replace(/\[([^\]\n]+)\]\((?!https?:|mailto:|#)([^\s)]+)\)/g, (_, label, p) => `<a href="#" data-p="${p.replace(/^\.\//, '')}" onclick="openFile(this.dataset.p);return false" title="Open ${p}">${label}</a>`);
   const out = [];
   let list = null;
   for (const line of s.split('\n')) {

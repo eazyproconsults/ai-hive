@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { runTask, ask, agentStatus, addUserMessage, ensureMessages } from './orchestrator.js';
 import { safePath, sendFile, openOnComputer, saveUpload } from './files.js';
-import { runAgent, defaultConfig, writeMcpConfig } from './agents.js';
+import { runAgent, defaultConfig, writeMcpConfig, isNoise } from './agents.js';
 import { HIVE_HOME, listProjects, selectProject, removeProject, getProject } from './home.js';
 import { initProject } from './project.js';
 import * as accounts from './accounts.js';
@@ -172,7 +172,7 @@ export function startServer({ port = 4321, open = true } = {}) {
       if (e.type === 'activity') add(e.agent, e.icon, e.text);
       if (e.type === 'output' && e.stream === 'stderr') {
         // messages the AI tool prints on its error channel (warnings, "please log in", …)
-        for (const line of stripAnsi(e.chunk).split('\n').map((l) => l.trim()).filter(Boolean)) {
+        for (const line of stripAnsi(e.chunk).split('\n').map((l) => l.trim()).filter((l) => l && !isNoise(l))) {
           if (job.stderrShown >= 40) break;
           job.stderrShown = (job.stderrShown || 0) + 1;
           add(e.agent, '🖥', line.length > 220 ? line.slice(0, 219) + '…' : line);
