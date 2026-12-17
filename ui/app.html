@@ -267,23 +267,58 @@ function toast(msg) {
 }
 async function act(fn) { try { await fn(); } catch (e) { toast(e.message); } }
 
-// Re-render a region without losing what the user is typing.
+// Update a region in place: only what changed is touched, so scroll positions, open sections,
+// playing videos, loaded images and whatever you're typing (and where your cursor is) all stay put.
 function patch(el, html) {
   if (!el) return;
-  const keep = {};
-  el.querySelectorAll('input[id], textarea[id], select[id]').forEach((i) => (keep[i.id] = i.type === 'checkbox' ? i.checked : i.value));
-  const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
-  const sel = focus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-  const scrolls = {};
-  el.querySelectorAll('[data-scroll]').forEach((x) => (scrolls[x.dataset.scroll] = { top: x.scrollTop, atBottom: x.scrollHeight - x.scrollTop - x.clientHeight < 30 }));
-  el.innerHTML = html;
-  el.querySelectorAll('[data-scroll]').forEach((x) => {
-    const sv = scrolls[x.dataset.scroll];
-    if ((x.classList.contains('feed') || x.classList.contains('msgs')) && (!sv || sv.atBottom)) x.scrollTop = x.scrollHeight; // follow new activity
-    else if (sv) x.scrollTop = sv.top;
-  });
-  for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i && !i.dataset.fresh) i.type === 'checkbox' ? (i.checked = v) : (i.value = v); }
-  if (focus) { const f = document.getElementById(focus); if (f) { f.focus(); try { f.setSelectionRange(...sel); } catch {} } }
+  if (el._html === html) return; // nothing changed
+  el._html = html;
+  const stick = [];
+  el.querySelectorAll('.feed, .msgs').forEach((x) => { if (x.scrollHeight - x.scrollTop - x.clientHeight < 40) stick.push(x); });
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  morphChildren(el, tpl.content);
+  // lists that were showing their newest line keep following new lines; anything you scrolled up stays where you left it
+  stick.forEach((x) => { if (x.isConnected) x.scrollTop = x.scrollHeight; });
+  el.querySelectorAll('.feed[data-scroll], .msgs[data-scroll]').forEach((x) => { if (!x.dataset.seen) { x.dataset.seen = '1'; x.scrollTop = x.scrollHeight; } });
+}
+function sameNode(a, b) {
+  if (a.nodeType !== b.nodeType) return false;
+  if (a.nodeType !== 1) return true;
+  return a.tagName === b.tagName && (a.id || '') === (b.id || '') && (a.dataset.scroll || '') === (b.dataset.scroll || '') &&
+    (a.tagName !== 'VIDEO' && a.tagName !== 'AUDIO' && a.tagName !== 'IMG' || a.getAttribute('src') === b.getAttribute('src'));
+}
+function morphChildren(from, to) {
+  const a = [...from.childNodes], b = [...to.childNodes];
+  for (let i = 0; i < b.length; i++) {
+    const old = a[i], neu = b[i];
+    if (!old) from.appendChild(neu);
+    else if (sameNode(old, neu)) morphNode(old, neu);
+    else from.replaceChild(neu, old);
+  }
+  for (let i = b.length; i < a.length; i++) a[i].remove();
+}
+function morphNode(from, to) {
+  if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
+  const tag = from.tagName;
+  for (const { name } of [...from.attributes]) {
+    if (to.hasAttribute(name)) continue;
+    if ((name === 'open' && tag === 'DETAILS') || (name === 'style' && tag === 'TEXTAREA') || name.startsWith('data-seen')) continue; // things you changed
+    from.removeAttribute(name);
+  }
+  for (const { name, value } of [...to.attributes]) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  if (tag === 'TEXTAREA') return; // never touch what you're typing
+  if (tag === 'INPUT') {
+    if (from.dataset.fresh) { if (from.type === 'checkbox' || from.type === 'radio') from.checked = to.hasAttribute('checked'); else if (to.hasAttribute('value')) from.value = to.getAttribute('value'); }
+    return;
+  }
+  if (tag === 'SELECT') {
+    const v = from.value;
+    morphChildren(from, to);
+    if (from.dataset.fresh) { const o = [...from.options].find((x) => x.hasAttribute('selected')); if (o) from.value = o.value; } else from.value = v;
+    return;
+  }
+  morphChildren(from, to);
 }
 
 // ---------------- live progress ----------------
@@ -347,26 +382,27 @@ async function loadState() {
 
 // ---------------- header ----------------
 function renderHeader() {
-  $('projectSelect').innerHTML = S.projects.length
+  patch($('projectSelect'), S.projects.length
     ? S.projects.map((p) => `<option value="${p.id}" ${p.id === S.current ? 'selected' : ''}>${esc(p.name)}</option>`).join('')
-    : '<option>No project yet</option>';
+    : '<option>No project yet</option>');
   const running = (S.state?.jobs || []).filter((j) => j.status === 'running').length;
   const signedIn = (S.accounts || []).filter((a) => a.signedIn).length;
   const tabs = [['chat', 'Chat'], ['board', 'Board'], ['accounts', 'Accounts'], ['memory', 'Memory'], ['activity', 'Activity'], ['settings', 'Settings']];
-  $('nav').innerHTML = tabs.map(([k, label]) => `<button class="${S.view === k ? 'on' : ''}" onclick="go('${k}')">${label}${
-    k === 'activity' && running ? `<span class="dotcount">${running}</span>` : k === 'accounts' && S.accounts && signedIn < 3 ? `<span class="dotcount">${3 - signedIn}</span>` : ''}</button>`).join('');
+  patch($('nav'), tabs.map(([k, label]) => `<button class="${S.view === k ? 'on' : ''}" onclick="go('${k}')">${label}${
+    k === 'activity' && running ? `<span class="dotcount">${running}</span>` : k === 'accounts' && S.accounts && signedIn < 3 ? `<span class="dotcount">${3 - signedIn}</span>` : ''}</button>`).join(''));
   const live = (S.state?.jobs || []).filter((j) => j.status === 'running');
-  $('workingChip').innerHTML = live.length
+  patch($('workingChip'), live.length
     ? `<div class="working-chip" onclick="${live[0].taskId ? `openChat('${live[0].taskId}')` : `go('activity')`}" title="Click to watch"><span class="pulse"></span><span>${esc(name(live[0].agent) || 'Hive')} working · ${esc(live[0].title)}${live.length > 1 ? ` (+${live.length - 1})` : ''}</span></div>`
-    : '';
-  $('agentDots').innerHTML = AGENTS.map((a) => {
+    : '');
+  if (S.current) $('projectSelect').value = S.current;
+  patch($('agentDots'), AGENTS.map((a) => {
     const acc = (S.accounts || []).find((x) => x.name === a);
     const st = (S.state?.agents || []).find((x) => x.name === a);
     let cls = '', tip = 'checking…';
     if (acc) { cls = acc.signedIn ? 'ready' : 'off'; tip = acc.signedIn ? 'Connected' : acc.installed ? 'Not signed in' : 'Not installed'; }
     if (acc?.signedIn && st && !st.available) { cls = 'wait'; tip = st.reason; }
     return `<span class="agent-dot ${cls}" title="${esc(tip)}" onclick="go('accounts')"><i></i>${name(a)}</span>`;
-  }).join('');
+  }).join(''));
 }
 function go(view) { S.view = view; localStorage.hiveView = view; render(); if (view === 'accounts') loadAccounts().catch(() => {}); }
 $('projectSelect').onchange = (e) => act(async () => {
@@ -536,7 +572,7 @@ function renderLayer() {
   const L = $('layer');
   if (S.drawer && S.state) {
     const t = S.state.tasks.find((x) => x.id === S.drawer);
-    if (!t) { S.drawer = null; L.innerHTML = ''; return; }
+    if (!t) { S.drawer = null; patch(L, ''); return; }
     const job = jobFor(t.id);
     const running = job?.status === 'running';
     const html = `<div class="overlay" onclick="closeLayer()"></div><div class="drawer" data-scroll="drawer">
@@ -594,7 +630,7 @@ function renderLayer() {
       <div class="row"><span class="grow"></span><button onclick="closeLayer()">Cancel</button><button class="primary" onclick="createProject()">Create project</button></div></div>`);
     return;
   }
-  L.innerHTML = '';
+  patch(L, '');
 }
 function openModal(kind) { S.modal = kind; S.drawer = null; if (kind === 'project') S.folder = null; renderLayer(); }
 async function browse(p) { await act(async () => { S.folder = await api('GET', '/api/fs?path=' + encodeURIComponent(p || S.home)); renderLayer(); }); }
@@ -787,9 +823,7 @@ async function loadChat() {
   if (!S.chat || !S.current) return;
   try {
     const d = await api('GET', `/api/tasks/${S.chat}`);
-    const grew = !S.chatData || S.chatData.id !== d.id || d.messages.length !== S.chatData.messages.length;
     S.chatData = d;
-    if (grew) S.scrollChat = true;
   } catch { S.chatData = null; }
 }
 async function sendChat() {
@@ -912,7 +946,7 @@ function renderApprovals() {
   const sig = list.map((x) => x.id).join() + ('Notification' in window ? Notification.permission : '') + S.current;
   if (sig === renderApprovals.sig) return; // unchanged: don't redraw (keeps the pop-up steady)
   renderApprovals.sig = sig;
-  if (!list.length) { box.innerHTML = ''; return; }
+  if (!list.length) { patch(box, ''); return; }
   for (const a of list) if (!seenApprovals.has(a.id)) { seenApprovals.add(a.id); alertPerson(a); }
   const notif = 'Notification' in window && Notification.permission === 'default'
     ? `<div class="small" style="margin-top:8px"><button class="link" onclick="Notification.requestPermission().then(renderApprovals)">Turn on desktop alerts</button> <span class="muted">so you're told even when Hive isn't on screen</span></div>` : '';
