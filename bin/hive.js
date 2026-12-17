@@ -45,7 +45,7 @@ const HELP = `hive — Claude, Codex and Gemini as one team
   hive forget <memory-id>
 
   hive reset-limits [agent]         clear cooldown / login flags
-  hive app [--port 4321] [--no-open]  same as plain "hive"
+  hive app [--port 4321] [--remote] [--no-open]  same as plain "hive"
   hive mcp                          (internal) run the MCP server on stdio`;
 
 function store() {
@@ -174,7 +174,7 @@ async function main() {
       // opened from inside a project folder? make it the current project
       if (new Store().exists()) registerProject(path.dirname(hiveDir()));
       const { startServer } = await import('../src/server.js');
-      startServer({ port: Number(f.port) || 4321, open: !f['no-open'] });
+      startServer({ port: Number(f.port) || 4321, open: !f['no-open'], remote: !!f.remote });
       break;
     }
     case 'mcp': {

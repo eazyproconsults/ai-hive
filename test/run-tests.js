@@ -530,4 +530,163 @@ await test('web app: sign in to Claude (code), Codex (auto) and Gemini (code), A
   }
 });
 
+await test('phone access: QR code SVG generator and LAN/Tailscale URL discovery', async () => {
+  const { qrMatrix, qrSvg } = await import('../src/qr.js');
+  const { networkAddresses } = await import('../src/remote.js');
+  const sample = 'http://192.168.1.42:4321/?pair=0123456789abcdef0123456789abcdef';
+  const m = qrMatrix(sample);
+  assert.ok(m.length >= 29 && m.every((row) => row.length === m.length));
+  const svg = qrSvg(sample);
+  assert.match(svg, /^<svg[^>]+viewBox="0 0 \d+ \d+"[^>]*><rect[^>]+><path d="[^"]+"[^>]*><\/svg>$/);
+
+  const addrs = networkAddresses(4321, {
+    lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+    docker0: [{ family: 'IPv4', internal: false, address: '172.17.0.1' }],
+    tailscale0: [{ family: 'IPv4', internal: false, address: '100.88.12.34' }],
+    'Wi-Fi': [
+      { family: 'IPv6', internal: false, address: 'fe80::1' },
+      { family: 'IPv4', internal: false, address: '169.254.10.1' },
+      { family: 'IPv4', internal: false, address: '192.168.1.20' },
+    ],
+  });
+  assert.deepEqual(
+    addrs.map((a) => [a.kind, a.url]),
+    [
+      ['wifi', 'http://192.168.1.20:4321'],
+      ['tailscale', 'http://100.88.12.34:4321'],
+      ['virtual', 'http://172.17.0.1:4321'],
+    ],
+  );
+});
+
+await test('web app: phone/remote access (passcode, QR pairing, rotation, rate limit, local-only controls)', async () => {
+  const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
+  const { child, base, call } = await startApp(dir);
+  const u = new URL(base);
+  const rawReq = (method, reqPath, { headers = {}, data = null } = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = data ? JSON.stringify(data) : null;
+      const req = http.request(
+        {
+          host: u.hostname,
+          port: u.port,
+          method,
+          path: reqPath,
+          headers: {
+            ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let jsonBody = null;
+            try { jsonBody = JSON.parse(text); } catch {}
+            resolve({ status: res.statusCode, headers: res.headers, text, body: jsonBody });
+          });
+        },
+      );
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  const waitUp = async () => {
+    for (let i = 0; i < 30; i++) {
+      try {
+        const r = await rawReq('GET', '/api/version', { headers: { host: u.host } });
+        if (r.status === 200) return;
+      } catch {}
+      await sleep(50);
+    }
+    throw new Error('server did not come back after rebind');
+  };
+  try {
+    // Disabled by default: localhost works, remote & proxied requests are rejected with 403
+    const init = (await call('GET', '/api/remote')).body;
+    assert.deepEqual([init.isLocal, init.enabled, init.passcode], [true, false, null]);
+    assert.equal((await rawReq('GET', '/api/state', { headers: { host: 'my-pc.ts.net' } })).status, 403);
+    assert.equal((await rawReq('GET', '/api/state', { headers: { host: u.host, 'x-forwarded-for': '203.0.113.5' } })).status, 403);
+
+    // Enable phone access from localhost
+    const enabled = (await call('POST', '/api/remote', { enabled: true })).body;
+    assert.equal(enabled.enabled, true);
+    assert.match(enabled.passcode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    assert.match(enabled.pairPath, /^\/\?pair=[0-9a-f]{32}$/);
+    const remoteFile = path.join(homes.get(dir), 'remote.json');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(remoteFile).mode & 0o777, 0o600);
+    await sleep(100);
+    await waitUp();
+
+    // Unauthenticated remote requests see the unlock page on / and 401 JSON on /api/*
+    const remoteHeaders = { host: 'my-pc.ts.net', 'x-forwarded-for': '100.64.0.9', 'x-forwarded-proto': 'https' };
+    const loginPage = await rawReq('GET', '/', { headers: remoteHeaders });
+    assert.equal(loginPage.status, 401);
+    assert.match(loginPage.text, /<title>Unlock Hive<\/title>/);
+    assert.equal((await rawReq('GET', '/api/state', { headers: remoteHeaders })).status, 401);
+
+    // Wrong passcode fails; correct passcode (case/dash-insensitive) sets HttpOnly Secure cookie
+    const bad = await rawReq('POST', '/api/remote/auth', { headers: { ...remoteHeaders, 'x-hive': '1' }, data: { passcode: 'WRONG-CODE' } });
+    assert.equal(bad.status, 401);
+    const ok = await rawReq('POST', '/api/remote/auth', {
+      headers: { ...remoteHeaders, 'x-hive': '1' },
+      data: { passcode: enabled.passcode.toLowerCase().replace('-', '') },
+    });
+    assert.equal(ok.status, 200);
+    const setCookie = String(ok.headers['set-cookie']?.[0] || '');
+    assert.match(setCookie, /^hive_session=[0-9a-f]{64};.*HttpOnly;.*Secure/);
+    const cookie = setCookie.split(';')[0];
+
+    // Authenticated remote session can use Hive, sees isLocal: false, cannot read secrets or change remote/desktop controls
+    const authed = { ...remoteHeaders, cookie };
+    assert.match((await rawReq('GET', '/', { headers: authed })).text, /<title>Hive<\/title>/);
+    assert.equal((await rawReq('GET', '/api/state', { headers: authed })).status, 200);
+    assert.equal((await rawReq('GET', '/api/version', { headers: authed })).body.isLocal, false);
+    const remoteInfo = (await rawReq('GET', '/api/remote', { headers: authed })).body;
+    assert.deepEqual(remoteInfo, { isLocal: false, enabled: true });
+    assert.equal((await rawReq('POST', '/api/remote', { headers: { ...authed, 'x-hive': '1' }, data: { enabled: false } })).status, 403);
+    assert.equal((await rawReq('POST', '/api/shutdown', { headers: { ...authed, 'x-hive': '1' } })).status, 403);
+    assert.equal((await rawReq('POST', '/api/files/open', { headers: { ...authed, 'x-hive': '1' }, data: { path: '' } })).status, 403);
+
+    // QR pairing link sets cookie and redirects; invalid pairing token returns 401
+    const badPair = await rawReq('GET', '/?pair=deadbeef', { headers: remoteHeaders });
+    assert.equal(badPair.status, 401);
+    assert.match(badPair.text, /expired/i);
+    const paired = await rawReq('GET', enabled.pairPath, { headers: remoteHeaders });
+    assert.equal(paired.status, 302);
+    assert.equal(paired.headers.location, '/');
+    const pairCookie = String(paired.headers['set-cookie']?.[0] || '').split(';')[0];
+    assert.equal((await rawReq('GET', '/api/state', { headers: { ...remoteHeaders, cookie: pairCookie } })).status, 200);
+
+    // Rotating secrets from localhost immediately signs out existing phones
+    const rotated = (await call('POST', '/api/remote', { rotate: true })).body;
+    assert.notEqual(rotated.passcode, enabled.passcode);
+    assert.notEqual(rotated.pairPath, enabled.pairPath);
+    assert.equal((await rawReq('GET', '/api/state', { headers: authed })).status, 401);
+    assert.equal((await rawReq('GET', '/api/state', { headers: { ...remoteHeaders, cookie: pairCookie } })).status, 401);
+
+    // Logout clears cookie
+    const out = await rawReq('POST', '/api/remote/logout', { headers: { ...remoteHeaders, 'x-hive': '1' } });
+    assert.equal(out.status, 200);
+    assert.match(String(out.headers['set-cookie']?.[0] || ''), /Max-Age=0/);
+
+    // Per-IP rate limit blocks after 10 wrong passcodes
+    const bruteHeaders = { host: 'my-pc.ts.net', 'x-forwarded-for': '198.51.100.7', 'x-hive': '1' };
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await rawReq('POST', '/api/remote/auth', { headers: bruteHeaders, data: { passcode: 'AAAA-AAAA' } })).status, 401);
+    }
+    assert.equal((await rawReq('POST', '/api/remote/auth', { headers: bruteHeaders, data: { passcode: 'AAAA-AAAA' } })).status, 429);
+
+    // Turning phone access off from localhost rebinds back to localhost-only (403 for remote)
+    const disabled = (await call('POST', '/api/remote', { enabled: false })).body;
+    assert.equal(disabled.enabled, false);
+    await sleep(100);
+    await waitUp();
+    assert.equal((await rawReq('GET', '/api/state', { headers: remoteHeaders })).status, 403);
+  } finally {
+    child.kill();
+  }
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

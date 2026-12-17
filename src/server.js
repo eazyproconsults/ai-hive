@@ -15,9 +15,25 @@ import { HIVE_HOME, listProjects, selectProject, removeProject, getProject } fro
 import { initProject } from './project.js';
 import * as accounts from './accounts.js';
 import { stripAnsi } from './pty.js';
+import { qrSvg } from './qr.js';
+import {
+  getRemoteConfig,
+  ensureRemoteSecrets,
+  rotateRemoteSecrets,
+  isLocalRequest,
+  isAuthorizedRemote,
+  verifyPairingToken,
+  verifyPasscode,
+  makeSessionCookie,
+  clearSessionCookie,
+  isRateLimited,
+  noteAuthFailure,
+  clearAuthFailures,
+  networkAddresses,
+  loginPageHtml,
+} from './remote.js';
 
 const APP_HTML = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'app.html');
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 export function openBrowser(url) {
   if (process.env.HIVE_NO_OPEN) return;
@@ -116,8 +132,10 @@ export function describeRequest(tool, input) {
   return { title: `use ${tool}`, detail: JSON.stringify(input, null, 1).slice(0, 600), always: `Always allow ${tool}` };
 }
 
-export function startServer({ port = 4321, open = true } = {}) {
+export function startServer({ port = 4321, open = true, remote = false } = {}) {
   process.env.HIVE_QUIET = '1';
+  let remoteCfg = remote ? ensureRemoteSecrets(true) : getRemoteConfig();
+  let boundHost = remoteCfg.enabled ? '0.0.0.0' : '127.0.0.1';
   const jobs = new Map(); // projectId -> [{...}]
   const approvals = new Map(); // id -> pending question for the person
   const globalUsage = new Store(HIVE_HOME);
@@ -265,8 +283,9 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { path: dir, parent: parent === dir ? null : parent, dirs, isProject: fs.existsSync(path.join(dir, '.hive', 'config.json')) };
   });
 
-  route('GET', /^\/api\/version$/, () => ({ app: 'hive', version: VERSION, build: BUILD }));
-  route('POST', /^\/api\/shutdown$/, () => {
+  route('GET', /^\/api\/version$/, (req) => ({ app: 'hive', version: VERSION, build: BUILD, isLocal: isLocalRequest(req) }));
+  route('POST', /^\/api\/shutdown$/, (req) => {
+    if (!isLocalRequest(req)) err(403, 'forbidden');
     console.log('Closing this copy of Hive because a newer one is starting.');
     setTimeout(() => process.exit(0), 150);
     return { ok: true };
@@ -456,6 +475,7 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { root: project.path, dir: path.relative(project.path, dir).split(path.sep).join('/'), items };
   });
   route('POST', /^\/api\/files\/open$/, async (req) => {
+    if (!isLocalRequest(req)) err(403, 'Opening files on the desktop is only available on your computer');
     const { project } = storeFor(req);
     const b = await body(req);
     const full = safePath(project.path, b.path || '');
@@ -483,14 +503,99 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { ok: true };
   });
 
+  // ---------- phone / remote access ----------
+  let pendingRebind = null;
+  const remotePayload = (local) => {
+    if (!local) return { isLocal: false, enabled: !!remoteCfg.enabled };
+    const urls = remoteCfg.enabled
+      ? networkAddresses(port).map((a) => {
+          const pairUrl = `${a.url}/?pair=${encodeURIComponent(remoteCfg.token)}`;
+          return { ...a, pairUrl, qrSvg: qrSvg(pairUrl) };
+        })
+      : [];
+    return {
+      isLocal: true,
+      enabled: !!remoteCfg.enabled,
+      port,
+      passcode: remoteCfg.enabled ? remoteCfg.passcode : null,
+      pairPath: remoteCfg.enabled ? `/?pair=${encodeURIComponent(remoteCfg.token)}` : null,
+      urls,
+    };
+  };
+  route('GET', /^\/api\/remote$/, (req) => remotePayload(isLocalRequest(req)));
+  route('POST', /^\/api\/remote$/, async (req) => {
+    if (!isLocalRequest(req)) err(403, 'Phone access settings can only be changed on your computer');
+    const b = await body(req);
+    const prev = remoteCfg.enabled;
+    if (b.rotate) remoteCfg = rotateRemoteSecrets();
+    if (typeof b.enabled === 'boolean') remoteCfg = ensureRemoteSecrets(b.enabled);
+    if (remoteCfg.enabled !== prev) pendingRebind = remoteCfg.enabled ? '0.0.0.0' : '127.0.0.1';
+    return remotePayload(true);
+  });
+
+  const rebind = (host) => {
+    if (!host || boundHost === host) return;
+    boundHost = host;
+    server.close(() => server.listen(port, boundHost));
+    server.closeIdleConnections?.();
+  };
+
   const server = http.createServer(async (req, res) => {
-    const send = (code, data) => {
-      res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    const send = (code, data, extraHeaders = {}) => {
+      const nextHost = pendingRebind;
+      pendingRebind = null;
+      const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', ...extraHeaders };
+      if (nextHost) {
+        headers.connection = 'close';
+        res.on('finish', () => rebind(nextHost));
+      }
+      res.writeHead(code, headers);
       res.end(JSON.stringify(data ?? null));
     };
-    // Only this computer, and only this app's own page, may talk to the server.
-    if (!LOCAL_HOST.test(req.headers.host || '')) return send(403, { error: 'forbidden host' });
+    const local = isLocalRequest(req);
+    // When phone access is off, only this computer (localhost/127.0.0.1) may talk to the server.
+    if (!remoteCfg.enabled && !local) return send(403, { error: 'forbidden host' });
+
     const url = new URL(req.url, 'http://x');
+
+    // Remote pairing link: /?pair=<token> -> sets HttpOnly session cookie and redirects to /
+    if (!local && req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has('pair')) {
+      if (verifyPairingToken(url.searchParams.get('pair'), remoteCfg)) {
+        clearAuthFailures(req);
+        res.writeHead(302, { 'set-cookie': makeSessionCookie(remoteCfg, req), location: '/', 'cache-control': 'no-store' });
+        return res.end();
+      }
+      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(loginPageHtml('That pairing link has expired. Scan the latest QR code or enter the passcode from your computer.'));
+    }
+
+    // Remote passcode sign-in & sign-out
+    if (req.method === 'POST' && url.pathname === '/api/remote/auth') {
+      if (req.headers['x-hive'] !== '1') return send(403, { error: 'forbidden' });
+      if (!remoteCfg.enabled) return send(403, { error: 'Phone access is turned off on your computer' });
+      if (isRateLimited(req)) return send(429, { error: 'Too many wrong passcodes. Wait 5 minutes and try again.' });
+      const b = await body(req);
+      if (verifyPasscode(b.passcode, remoteCfg)) {
+        clearAuthFailures(req);
+        return send(200, { ok: true }, { 'set-cookie': makeSessionCookie(remoteCfg, req) });
+      }
+      noteAuthFailure(req);
+      return send(401, { error: 'Wrong passcode. Check Settings → Phone access on your computer.' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/remote/logout') {
+      if (req.headers['x-hive'] !== '1') return send(403, { error: 'forbidden' });
+      return send(200, { ok: true }, { 'set-cookie': clearSessionCookie() });
+    }
+
+    // Require valid session cookie for all non-local requests
+    if (!local && !isAuthorizedRemote(req, remoteCfg)) {
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(loginPageHtml());
+      }
+      return send(401, { error: 'Sign in required' });
+    }
+
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(fs.readFileSync(APP_HTML));
@@ -516,12 +621,22 @@ export function startServer({ port = 4321, open = true } = {}) {
     send(404, { error: 'not found' });
   });
 
-  const listen = () => server.listen(port, '127.0.0.1');
+  let startedOnce = false;
+  const listen = () => server.listen(port, boundHost);
   server.on('listening', () => {
     const url = `http://localhost:${port}`;
     process.env.HIVE_SERVER = `http://127.0.0.1:${port}`; // lets the AIs ask you for permission
-    console.log(`\n  Hive ${VERSION} is running →  ${url}\n  (keep this window open; close it to stop Hive)\n`);
-    if (open) openBrowser(url);
+    if (!startedOnce) {
+      startedOnce = true;
+      const phone = remoteCfg.enabled
+        ? (() => {
+            const first = networkAddresses(port)[0];
+            return `\n  Phone access ON →  ${first ? first.url : `http://<your-ip>:${port}`}  (passcode: ${remoteCfg.passcode})`;
+          })()
+        : '';
+      console.log(`\n  Hive ${VERSION} is running →  ${url}${phone}\n  (keep this window open; close it to stop Hive)\n`);
+      if (open) openBrowser(url);
+    }
   });
   let retried = false;
   server.on('error', async (e) => {
