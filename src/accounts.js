@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { openTerminal, stripAnsi } from './pty.js';
 import { HIVE_HOME, TOOLS_DIR, getSecrets, setSecret, secretEnv } from './home.js';
-import { resolveCommand } from './agents.js';
+import { resolveCommand, spawnTarget } from './agents.js';
 
 export const PROVIDERS = {
   claude: {
@@ -44,6 +44,23 @@ export const PROVIDERS = {
 
 const GEMINI_HOME = () => path.join(os.homedir(), '.gemini');
 
+function geminiActiveAccount() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(GEMINI_HOME(), 'google_accounts.json'), 'utf8')).active || null;
+  } catch {
+    return null;
+  }
+}
+
+function hasGeminiOauth() {
+  if (fs.existsSync(path.join(GEMINI_HOME(), 'oauth_creds.json'))) return true;
+  return process.env.GEMINI_FORCE_ENCRYPTED_FILE_STORAGE === 'true' && !!geminiActiveAccount();
+}
+
+function clearGeminiOauthFiles() {
+  for (const f of ['oauth_creds.json', 'google_accounts.json']) fs.rmSync(path.join(GEMINI_HOME(), f), { force: true });
+}
+
 // Run a command to completion: { code, out }
 function run(command, args, { input, timeoutMs = 20000, env } = {}) {
   fs.mkdirSync(HIVE_HOME, { recursive: true });
@@ -51,7 +68,8 @@ function run(command, args, { input, timeoutMs = 20000, env } = {}) {
     let out = '';
     let child;
     try {
-      child = spawn(command, args, { env: { ...process.env, ...env }, shell: process.platform === 'win32', cwd: HIVE_HOME });
+      const t = spawnTarget(command, args);
+      child = spawn(t.file, t.args, { env: { ...process.env, ...env }, shell: t.shell, cwd: HIVE_HOME, windowsHide: true });
     } catch (e) {
       return resolve({ code: 127, out: String(e) });
     }
@@ -88,9 +106,14 @@ function mergeGeminiSettings(fn) {
 
 const setGeminiAuthType = (type) =>
   mergeGeminiSettings((s) => {
-    s.security ||= {};
-    s.security.auth ||= {};
-    s.security.auth.selectedType = type;
+    if (type) {
+      s.security ||= {};
+      s.security.auth ||= {};
+      s.security.auth.selectedType = type;
+    } else if (s.security?.auth) {
+      delete s.security.auth.selectedType;
+    }
+    delete s.selectedAuthType;
   });
 
 // ---------------- status ----------------
@@ -136,19 +159,29 @@ export async function accountStatus(name) {
   }
 
   // gemini has no status command: look at its credential files
-  if (key) return { ...withVersion, signedIn: true, method: 'API key', detail: `API key …${key.slice(-4)}` };
-  if (fs.existsSync(path.join(GEMINI_HOME(), 'oauth_creds.json'))) {
-    // Signed in with Google, but Gemini also needs its settings to say so to run in the background.
+  if (key) {
+    // Ensure Gemini uses the stored API key rather than a leftover Google OAuth setting.
     mergeGeminiSettings((s) => {
-      if (s.security?.auth?.selectedType || s.selectedAuthType) return false;
+      if (s.security?.auth?.selectedType === 'gemini-api-key' && !s.selectedAuthType) return false;
+      s.security ||= {};
+      s.security.auth ||= {};
+      s.security.auth.selectedType = 'gemini-api-key';
+      delete s.selectedAuthType;
+    });
+    return { ...withVersion, signedIn: true, method: 'API key', detail: `API key …${key.slice(-4)}` };
+  }
+  if (hasGeminiOauth()) {
+    // Signed in with Google, but Gemini also needs its settings to say so to run in the background
+    // (including repairing a stale gemini-api-key setting left over from a removed key).
+    mergeGeminiSettings((s) => {
+      const cur = s.security?.auth?.selectedType || s.selectedAuthType;
+      if (cur && !(cur === 'gemini-api-key' && !process.env.GEMINI_API_KEY)) return false;
       s.security ||= {};
       s.security.auth ||= {};
       s.security.auth.selectedType = 'oauth-personal';
+      delete s.selectedAuthType;
     });
-    let who = null;
-    try {
-      who = JSON.parse(fs.readFileSync(path.join(GEMINI_HOME(), 'google_accounts.json'), 'utf8')).active;
-    } catch {}
+    const who = geminiActiveAccount();
     return { ...withVersion, signedIn: true, method: 'Google account', detail: who ? `Signed in as ${who}` : 'Signed in with Google' };
   }
   return { ...withVersion, signedIn: false, detail: 'Not signed in' };
@@ -193,12 +226,33 @@ export function getSession(id) {
 }
 
 const URL_RE = /https?:\/\/[^\s"'<>\x07\x1b`]+/g;
+const IGNORED_URL_RE = /^https?:\/\/(localhost|127\.0\.0\.1)|\/docs\/|tos-privacy/i;
+
+// Extract sign-in URLs from terminal output, rejoining long URLs if a narrow terminal wrapped them.
+export function extractLoginUrls(output) {
+  const lines = String(output || '').split('\n');
+  const joined = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/https?:\/\/[^\s"'<>\x07\x1b`]+$/.test(line)) {
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (!next || /\s/.test(next) || !/[=&%/_.-]/.test(next)) break;
+        line += next;
+        i++;
+      }
+    }
+    joined.push(line);
+  }
+  const urls = [...new Set((joined.join('\n').match(URL_RE) || []).map((u) => u.replace(/[).,;]+$/, '')))];
+  return urls.filter((u) => !urls.some((o) => o !== u && o.startsWith(u)) && !IGNORED_URL_RE.test(u));
+}
 
 function absorb(s, chunk) {
-  s.output = (s.output + stripAnsi(chunk)).slice(-12000);
-  const urls = [...new Set((s.output.match(URL_RE) || []).map((u) => u.replace(/[).,;]+$/, '')))];
-  // ignore partial URLs (prefixes of a longer one) and local callback servers
-  s.urls = urls.filter((u) => !urls.some((o) => o !== u && o.startsWith(u)) && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(u));
+  const clean = stripAnsi(chunk);
+  s.output = (s.output + clean).slice(-12000);
+  s.urls = extractLoginUrls(s.output);
+  if (/failed to authenticate|invalid.*code|retrying/i.test(clean)) s.codeSent = false;
   const tail = s.output.slice(-600);
   s.needsCode = /paste (the )?code|authori[sz]ation code|enter (the )?code|code here/i.test(tail);
 }
@@ -243,8 +297,12 @@ export async function startLogin(agent) {
   if (agent === 'claude') args = ['auth', 'login'];
   if (agent === 'codex') args = ['login'];
   if (agent === 'gemini') {
-    // Gemini signs in on its first interactive start; pre-select "Login with Google".
+    // Gemini signs in on its first interactive start. Force manual code flow (NO_BROWSER=true) so
+    // desktop OSes skip the interactive TUI consent screen and print the Google sign-in link + code prompt.
+    clearGeminiOauthFiles();
     setGeminiAuthType('oauth-personal');
+    env.NO_BROWSER = 'true';
+    env.GEMINI_CLI_TRUST_WORKSPACE = 'true';
     args = [];
   }
   // a subscription login replaces any stored API key for this AI
@@ -252,7 +310,8 @@ export async function startLogin(agent) {
 
   const s = newSession(agent, 'login');
   fs.mkdirSync(HIVE_HOME, { recursive: true });
-  s.term = openTerminal(cmd, args, { cwd: HIVE_HOME, env });
+  const target = spawnTarget(cmd, args);
+  s.term = openTerminal(target.file, target.args, { cwd: HIVE_HOME, env, useCmd: target.shell });
   s.term.onData((d) => absorb(s, d));
   s.timers = [];
 
@@ -267,7 +326,9 @@ export async function startLogin(agent) {
     if (s.status !== 'running') return;
     const st = await accountStatus(agent).catch(() => null);
     if (st?.signedIn) finish(s, 'success', st.detail || 'Signed in');
-    else finish(s, 'failed', code === 0 ? 'Sign-in did not complete. Try again.' : `Sign-in stopped (exit ${code}). See details.`);
+    else if (s.term.mode === 'pipe' && /non-interactive|manual authorization/i.test(s.output)) {
+      finish(s, 'failed', `Could not open an interactive terminal for ${p.label}. Run "${p.command}" once in your terminal to sign in, or use an API key.`);
+    } else finish(s, 'failed', code === 0 ? 'Sign-in did not complete. Try again.' : `Sign-in stopped (exit ${code}). See details.`);
   });
   return getSession(s.id);
 }
@@ -311,7 +372,8 @@ export async function signOut(agent) {
   if (agent === 'claude' && cmd) await run(cmd, ['auth', 'logout']);
   if (agent === 'codex' && cmd) await run(cmd, ['logout']);
   if (agent === 'gemini') {
-    for (const f of ['oauth_creds.json', 'google_accounts.json']) fs.rmSync(path.join(GEMINI_HOME(), f), { force: true });
+    clearGeminiOauthFiles();
+    setGeminiAuthType(null);
   }
   return accountStatus(agent);
 }

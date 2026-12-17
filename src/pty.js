@@ -52,7 +52,7 @@ export function stripAnsi(s) {
 }
 
 /** Returns { write(text), kill(), onData(fn), onExit(fn), mode } */
-export function openTerminal(command, args = [], { cwd, env } = {}) {
+export function openTerminal(command, args = [], { cwd, env, useCmd } = {}) {
   const dataFns = [];
   const exitFns = [];
   let exited = false;
@@ -62,11 +62,13 @@ export function openTerminal(command, args = [], { cwd, env } = {}) {
     exited = true;
     exitFns.forEach((f) => f(code));
   };
-  const termEnv = { ...process.env, ...env, TERM: 'xterm-256color', COLUMNS: '400', LINES: '50' };
+  const termEnv = { ...process.env, ...env, TERM: 'xterm-256color', COLUMNS: '1000', LINES: '50' };
+  const viaCmd = useCmd ?? (process.platform === 'win32' && !/\.exe$/i.test(command));
 
   if (nodePty) {
     try {
-      const p = nodePty.spawn('cmd.exe', ['/c', command, ...args], { name: 'xterm-256color', cols: 400, rows: 50, cwd, env: termEnv });
+      const [file, argv] = viaCmd ? ['cmd.exe', ['/c', command, ...args]] : [command, args];
+      const p = nodePty.spawn(file, argv, { name: 'xterm-256color', cols: 1000, rows: 50, cwd, env: termEnv });
       p.onData(emitData);
       p.onExit(({ exitCode }) => emitExit(exitCode));
       return { mode: 'node-pty', write: (t) => p.write(t), kill: () => killTree(p.pid), onData: (f) => dataFns.push(f), onExit: (f) => exitFns.push(f) };
@@ -76,14 +78,14 @@ export function openTerminal(command, args = [], { cwd, env } = {}) {
   let child;
   let mode;
   if (hasScript) {
-    const inner = `stty cols 400 rows 50 2>/dev/null; exec ${[command, ...args].map(q).join(' ')}`;
+    const inner = `stty cols 1000 rows 50 2>/dev/null; exec ${[command, ...args].map(q).join(' ')}`;
     child =
       process.platform === 'darwin'
         ? spawn('script', ['-q', '/dev/null', 'sh', '-c', inner], { cwd, env: termEnv })
         : spawn('script', ['-qfec', `sh -c ${q(inner)}`, '/dev/null'], { cwd, env: termEnv });
     mode = 'script';
   } else {
-    child = spawn(command, args, { cwd, env: termEnv, shell: process.platform === 'win32' });
+    child = spawn(command, args, { cwd, env: termEnv, shell: viaCmd });
     mode = 'pipe';
   }
   child.stdout.on('data', emitData);

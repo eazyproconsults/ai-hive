@@ -132,8 +132,8 @@ ${shown.map(formatMessage).join('\n\n')}
 ${task.handoff ? `\n# Latest handoff note\n${task.handoff}` : ''}${failureNote}
 
 ${instruction}`;
-  // Claude and Gemini accept an id we choose; Codex reports its own.
-  const session = agent === 'codex' ? null : { id: crypto.randomUUID(), resume: false };
+  // Claude accepts an id we choose; Codex and Gemini report their own.
+  const session = agent === 'claude' ? { id: crypto.randomUUID(), resume: false } : null;
   return { session, prompt };
 }
 

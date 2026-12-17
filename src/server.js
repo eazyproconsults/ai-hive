@@ -227,7 +227,7 @@ export function startServer({ port = 4321, open = true } = {}) {
     } catch {}
     const r = await runAgent(name, cfg, 'This is a connection test. Reply with exactly: OK', { cwd: path.dirname(scratch), hiveDir: scratch, timeoutMinutes: 3 });
     if (r.ok) globalUsage.updateUsage(name, (u) => Object.assign(u, { needsLogin: false, cooldownUntil: null, tokens: u.tokens + (r.tokens || 0) }));
-    return { ok: r.ok, kind: r.kind, reply: (r.text || r.stderr || '').slice(0, 500), tokens: r.tokens };
+    return { ok: r.ok, kind: r.kind, reply: (r.ok ? r.text : r.detail || r.text || r.stderr || '').slice(0, 500), tokens: r.tokens };
   });
   route('GET', /^\/api\/sessions\/(\w+)$/, (req, m) => accounts.getSession(m[1]) || err(404, 'Session not found'));
   route('POST', /^\/api\/sessions\/(\w+)\/input$/, async (req, m) => accounts.sendCode(m[1], (await body(req)).text));

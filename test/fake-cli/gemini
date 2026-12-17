@@ -1,9 +1,17 @@
 #!/usr/bin/env node
-// Fake `gemini`: interactive first start asks for an authorization code, then stays running (like the real TUI).
+// Fake `gemini`: mimics the real desktop CLI — without NO_BROWSER=true it renders the TUI
+// auth picker (with only the ToS link); with NO_BROWSER=true it prints the long Google OAuth URL
+// and prompts for an authorization code, then stays running after sign-in.
 const fs = require('fs'), path = require('path'), os = require('os');
 const dir = path.join(os.homedir(), '.gemini');
 if (process.argv[2] === '--version') return console.log('0.0.0-fake');
-console.log('Please visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&state=xyz\n');
+if (process.env.NO_BROWSER !== 'true') {
+  console.log('? Get started\n  How would you like to authenticate for this project?\n  Terms of Service: https://geminicli.com/docs/resources/tos-privacy/');
+  setInterval(() => {}, 1000);
+  return;
+}
+const longUrl = 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&access_type=offline&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&code_challenge_method=S256&code_challenge=' + 'A'.repeat(43) + '&state=' + 'b'.repeat(64) + '&response_type=code&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com';
+console.log('Please visit the following URL to authorize the application:\n\n' + longUrl + '\n');
 process.stdout.write('Enter the authorization code: ');
 process.stdin.on('data', (d) => {
   if (String(d).trim() === '4/GOOGLECODE') {

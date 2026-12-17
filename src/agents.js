@@ -7,7 +7,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { TOOLS_DIR, secretEnv } from './home.js';
 import { createActivityParser } from './activity.js';
-import { killTree } from './pty.js';
+import { killTree, stripAnsi } from './pty.js';
 
 export const HIVE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hive.js');
 
@@ -59,7 +59,7 @@ export function defaultConfig() {
 const LIMIT_RE =
   /usage limit|rate[ _-]?limit|quota|resource[_ ]exhausted|\b429\b|too many requests|limit reached|exceeded your|out of credits|credit balance is too low|hit your (usage )?limit|try again (at|in|later)/i;
 const AUTH_RE =
-  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login|set an auth method|api key not valid|manual authorization is required/i;
+  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required|consent)|no credentials|run `?\w+ login|set an auth method|api key not valid|manual authorization is required|must specify the gemini_api_key|failed to sign in|invalid_grant|token has been expired or revoked/i;
 
 // Find a CLI: first on your PATH, then in the copy Hive installed for you (~/.ai-hive/tools).
 const resolved = new Map();
@@ -224,9 +224,9 @@ export function parseResetTime(message, cooldownMinutes) {
 }
 
 // Harmless lines the CLIs print (terminal warnings etc.); never shown as the reason something failed.
-const NOISE = /^(warning: windows 10 detected|warning: 256-color|yolo mode is enabled|loaded cached credentials|data collection is disabled|approval mode overridden|.*some ui features like smooth scrolling|.*is recommended for (the best|a better) (visual )?experience)/i;
-export const isNoise = (line) => NOISE.test(String(line).trim());
-export const cleanLines = (s) => String(s || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !isNoise(l));
+const NOISE = /^(warning: windows 10 detected|warning: 256-color|warning: true color|⚠?\s*warning you are running gemini cli in your home directory|this warning can be disabled in \/settings|yolo mode is enabled|loaded cached credentials|data collection is disabled|approval mode overridden|.*some ui features like smooth scrolling|.*is recommended for (the best|a better) (visual )?experience)/i;
+export const isNoise = (line) => NOISE.test(stripAnsi(line).trim());
+export const cleanLines = (s) => stripAnsi(s || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !isNoise(l));
 
 export function classifyFailure(text) {
   if (LIMIT_RE.test(text)) return 'limit';
@@ -256,7 +256,7 @@ export function sessionArgs(name, args, session) {
   if (!session?.id) return args;
   const out = [...args];
   if (name === 'claude') out.push(...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]));
-  else if (name === 'gemini') out.push(...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]));
+  else if (name === 'gemini' && session.resume) out.push('--resume', session.id);
   else if (name === 'codex' && session.resume) {
     // codex exec [options] resume <id> -
     const i = out.lastIndexOf('-');
@@ -297,10 +297,15 @@ export function permissionArgs(name, args, { mode = 'ask', allow = [], canAsk = 
   return out;
 }
 
-// Signed in with Google but Gemini's settings don't say so: tell it directly, or it refuses to start.
+// Keep Gemini non-interactive in background runs (NO_BROWSER stops it from reading stdin for a browser
+// consent prompt when credentials expire) and point it at Google auth when signed in with Google.
 function geminiAuthEnv(name) {
-  if (name !== 'gemini' || process.env.GEMINI_API_KEY || secretEnv('gemini').GEMINI_API_KEY) return {};
-  return fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json')) ? { GOOGLE_GENAI_USE_GCA: 'true' } : {};
+  if (name !== 'gemini') return {};
+  const env = { NO_BROWSER: 'true' };
+  if (!process.env.GEMINI_API_KEY && !secretEnv('gemini').GEMINI_API_KEY && fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'))) {
+    env.GOOGLE_GENAI_USE_GCA = 'true';
+  }
+  return env;
 }
 
 export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
