@@ -34,11 +34,23 @@ Don't have a subscription? Each card also has **"Use an API key instead"** (bill
 
 ## Using Hive
 
-- **Board:** tasks in To do → Working → In review → Done columns. Click a task to start it, see who did what, read the handoff notes and reviews, or pick which AI starts.
-- **Ask the team:** quick questions from the Board. Whichever AI has quota left answers.
+- **Chat:** the main page. Type what you want done, like in any AI chat. An AI does it and replies, and you keep chatting in the same conversation to ask for changes ("make it shorter", "now add captions"). If the same AI answers again it continues its own session, just like the Claude or Codex terminal. If a different AI takes over (one ran out of quota, or you picked another in "Answer with"), it's given the whole conversation so far. Tick **Another AI reviews it** to have a second AI check the work before it's called done.
+- **Board:** the same conversations as task cards in To do → Working → In review → Done columns. Click a card to open its chat.
+- **Ask the team:** the quick box on the Board starts a new chat with any AI that has quota left.
 - **Memory:** facts every AI gets on every run ("We use Tailwind", "Never touch /legacy"). The AIs add to it themselves too.
 - **Watching it work:** while a task runs, its card on the Board shows what the AI is doing right now ("Reading index.html", "Running: npm test", "Editing app.js") and a timer. Click the card, or the green "working" chip at the top, for the full step-by-step feed with a **Stop** button. The **Activity** tab shows the same feed for everything that's running, plus a history of every run and the tokens it used.
 - **Settings:** the order AIs are tried in, daily token budgets, and whether reviews are on.
+
+### Where the results are saved
+
+Everything the AIs make or change is saved **directly in your project folder on your computer**, the same as when you use the Claude or Codex terminal. Nothing is kept in the cloud by Hive.
+
+- The folder is shown at the top of every chat ("Saved in …") with an **Open folder** button.
+- Each reply lists the files that were **new**, **changed** or **deleted**, with **Open** (opens it in your normal app) and **Show in folder** buttons.
+- Images, video and audio the AIs produce play right in the chat.
+- **Attach files** (a video to edit, photos, a spreadsheet) with the 📎 button. They're copied into the project's `uploads/` folder so the AI can work on them. Your original stays where it was.
+
+**About video and other media:** the AIs work by running programs on your computer. To cut, edit or make videos they use tools such as `ffmpeg` (video/audio) or ImageMagick (images), which need to be installed on your computer. If one is missing, the AI will tell you in the chat what to install. The AIs can't film or generate realistic footage from nothing. They can edit your clips, add captions, titles, music and transitions, resize for TikTok/Reels, or build animated videos from code and images.
 
 The AIs edit files in the project folder directly, because nobody is there to click "allow" during an automated run. Keep your code in git (or a backup) so you can review and undo changes.
 

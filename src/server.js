@@ -7,7 +7,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
-import { runTask, ask, agentStatus } from './orchestrator.js';
+import { runTask, ask, agentStatus, addUserMessage, ensureMessages } from './orchestrator.js';
+import { safePath, sendFile, openOnComputer, saveUpload } from './files.js';
 import { runAgent, defaultConfig, writeMcpConfig } from './agents.js';
 import { HIVE_HOME, listProjects, selectProject, removeProject, getProject } from './home.js';
 import { initProject } from './project.js';
@@ -32,7 +33,8 @@ export function startServer({ port = 4321, open = true } = {}) {
   const globalUsage = new Store(HIVE_HOME);
 
   const storeFor = (req) => {
-    const p = getProject(req.headers['x-project'] || null);
+    const q = new URL(req.url, 'http://x').searchParams.get('project');
+    const p = getProject(req.headers['x-project'] || q || null);
     if (!p) throw Object.assign(new Error('Create or choose a project first'), { status: 409 });
     return { project: p, store: new Store(path.join(p.path, '.hive')) };
   };
@@ -179,7 +181,7 @@ export function startServer({ port = 4321, open = true } = {}) {
       project,
       config: { order: cfg.order, strategy: cfg.strategy, review: cfg.review, timeoutMinutes: cfg.timeoutMinutes, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
       agents: cfg.order.map((n) => agentStatus(store, n)),
-      tasks: store.tasks().slice().reverse(),
+      tasks: store.tasks().slice().reverse().map(summary),
       memory: store.memory().slice().reverse(),
       runs: store.runs(25).map(({ prompt, ...r }) => ({ ...r, text: (r.text || '').slice(0, 4000) })),
       jobs: jobs.get(project.id) || [],
@@ -188,10 +190,33 @@ export function startServer({ port = 4321, open = true } = {}) {
   route('POST', /^\/api\/tasks$/, async (req) => {
     const { project, store } = storeFor(req);
     const b = await body(req);
-    if (!b.title) err(400, 'A task needs a title');
-    const t = store.addTask({ title: b.title, description: b.description || '', prefer: b.prefer || null });
-    if (b.run) track(project.id, 'task', t.title, (onEvent, signal) => runTask(store, t.id, { onEvent, signal }), t.id);
-    return t;
+    const attachments = Array.isArray(b.attachments) ? b.attachments.map(String) : [];
+    let title = String(b.title || '').trim();
+    let message = null;
+    if (b.message !== undefined) {
+      // started from the chat box: the first message is the task
+      const text = String(b.message || '').trim();
+      if (!text && !attachments.length) err(400, 'Type a message');
+      title ||= (text.split('\n')[0] || attachments[0] || 'New chat').slice(0, 80);
+      message = text + (attachments.length ? `${text ? '\n\n' : ''}Attached file${attachments.length > 1 ? 's' : ''} (in the project folder): ${attachments.join(', ')}` : '');
+    }
+    if (!title) err(400, 'A task needs a title');
+    const t = store.addTask({ title, description: b.description || '', prefer: b.prefer || b.agent || null, message, attachments });
+    if (b.run) track(project.id, 'task', t.title, (onEvent, signal) => runTask(store, t.id, { onEvent, signal, agent: b.agent || undefined, review: b.review }), t.id);
+    return summary(t);
+  });
+  route('GET', /^\/api\/tasks\/(\w+)$/, (req, m) => {
+    const { project, store } = storeFor(req);
+    const t = ensureMessages(store.task(m[1]));
+    return { ...t, job: (jobs.get(project.id) || []).find((j) => j.taskId === t.id) || null };
+  });
+  route('POST', /^\/api\/tasks\/(\w+)\/message$/, async (req, m) => {
+    const { project, store } = storeFor(req);
+    const b = await body(req);
+    const t = store.task(m[1]);
+    if ((jobs.get(project.id) || []).some((j) => j.status === 'running' && j.taskId === t.id)) err(409, 'Wait for the current reply to finish (or press Stop) before sending another message');
+    addUserMessage(store, t.id, b.text, Array.isArray(b.attachments) ? b.attachments.map(String) : []);
+    return track(project.id, 'task', t.title, (onEvent, signal) => runTask(store, t.id, { agent: b.agent || undefined, review: !!b.review, first: 'chat', onEvent, signal }), t.id);
   });
   route('POST', /^\/api\/tasks\/(\w+)\/run$/, async (req, m) => {
     const { project, store } = storeFor(req);
@@ -231,6 +256,43 @@ export function startServer({ port = 4321, open = true } = {}) {
     if (job.status === 'running') job.controller.abort();
     return { ok: true };
   });
+  // ---------- files in the project folder ----------
+  route('POST', /^\/api\/upload$/, async (req) => {
+    const { project } = storeFor(req);
+    const name = new URL(req.url, 'http://x').searchParams.get('name');
+    return saveUpload(req, project.path, name);
+  });
+  route('GET', /^\/api\/files$/, (req) => {
+    const { project } = storeFor(req);
+    const rel = new URL(req.url, 'http://x').searchParams.get('dir') || '';
+    const dir = safePath(project.path, rel);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      err(404, 'Folder not found');
+    }
+    const items = entries
+      .filter((e) => !['.git', '.hive', '.gemini', 'node_modules', '.DS_Store'].includes(e.name))
+      .map((e) => {
+        const full = path.join(dir, e.name);
+        let st = null;
+        try {
+          st = fs.statSync(full);
+        } catch {}
+        return { name: e.name, path: path.relative(project.path, full).split(path.sep).join('/'), dir: e.isDirectory(), size: st?.size || 0, mtime: st?.mtime || null };
+      })
+      .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+    return { root: project.path, dir: path.relative(project.path, dir).split(path.sep).join('/'), items };
+  });
+  route('POST', /^\/api\/files\/open$/, async (req) => {
+    const { project } = storeFor(req);
+    const b = await body(req);
+    const full = safePath(project.path, b.path || '');
+    if (!fs.existsSync(full)) err(404, 'That file no longer exists');
+    openOnComputer(full, { reveal: !!b.reveal });
+    return { ok: true, path: full };
+  });
   route('POST', /^\/api\/memory$/, async (req) => storeFor(req).store.remember((await body(req)).text, 'user'));
   route('DELETE', /^\/api\/memory\/(\w+)$/, (req, m) => ({ ok: storeFor(req).store.forget(m[1]) }));
   route('POST', /^\/api\/settings$/, async (req) => {
@@ -261,6 +323,14 @@ export function startServer({ port = 4321, open = true } = {}) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(fs.readFileSync(APP_HTML));
     }
+    if (req.method === 'GET' && url.pathname === '/api/files/raw') {
+      try {
+        const { project } = storeFor(req);
+        return sendFile(req, res, safePath(project.path, url.searchParams.get('path')));
+      } catch (e) {
+        return send(e.status || 404, { error: e.code === 'ENOENT' ? 'File not found' : e.message });
+      }
+    }
     if (req.method !== 'GET' && req.headers['x-hive'] !== '1') return send(403, { error: 'forbidden' });
     for (const r of routes) {
       const m = r.method === req.method && url.pathname.match(r.pattern);
@@ -288,6 +358,13 @@ export function startServer({ port = 4321, open = true } = {}) {
     throw e;
   });
   return server;
+}
+
+// Task list entries without the full conversation (that is fetched per task).
+function summary(t) {
+  const { messages = [], sessions, ...rest } = t;
+  const last = [...messages].reverse().find((m) => m.role === 'user' || m.status === 'ok');
+  return { ...rest, messageCount: messages.length, lastMessage: last ? { role: last.role, agent: last.agent, text: String(last.text || '').slice(0, 160), at: last.at } : null };
 }
 
 function agentName(n) {

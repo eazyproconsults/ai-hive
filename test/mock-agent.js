@@ -9,7 +9,7 @@ let prompt = '';
 process.stdin.on('data', (d) => (prompt += d));
 process.stdin.on('end', () => {
   const me = process.env.HIVE_AGENT;
-  fs.appendFileSync(path.join(process.env.HIVE_DIR, 'mock-prompts.log'), `=== ${me}\n${prompt}\n`);
+  fs.appendFileSync(path.join(process.env.HIVE_DIR, 'mock-prompts.log'), `=== ${me}\n${prompt}\nARGS: ${process.argv.slice(4).join(' ')}\n`);
 
   if (behaviour === 'limit') {
     if (format === 'claude') {
@@ -35,7 +35,7 @@ process.stdin.on('end', () => {
       : `hello.txt is missing a trailing newline.\nVERDICT: CHANGES_REQUESTED\n## HANDOFF\nstatus: partial\nsummary: Requested a fix.\nnext_steps: add newline\nmemory:\n`;
   } else {
     fs.writeFileSync(path.join(process.cwd(), 'hello.txt'), `written by ${me}\n`);
-    const fixing = prompt.includes('A reviewer asked for changes');
+    const fixing = prompt.includes("reviewer's latest message above lists problems");
     reply = `Created hello.txt.\n## HANDOFF\nstatus: done\nsummary: ${fixing ? 'Fixed the newline issue in hello.txt' : 'Wrote hello.txt'} (${me}).\nnext_steps: none\nmemory:\n- Project greeting file is hello.txt\n- <durable fact worth remembering, or leave empty>`;
   }
   const tokens = { input: Math.ceil(prompt.length / 4), output: Math.ceil(reply.length / 4) };

@@ -122,6 +122,7 @@ export function parseOutput(stdout) {
       geminiStreamText += o.content || '';
       continue;
     }
+    if (o.type === 'init' && o.session_id) sessionId = o.session_id;
     if (o.type === 'result' && !('result' in o) && o.stats) {
       text = geminiStreamText || text;
       if (o.status === 'error') isError = true;
@@ -201,9 +202,24 @@ export function upgradeArgs(name, args = []) {
   return out;
 }
 
-export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal } = {}) {
+// Continue an earlier conversation with the same AI (so it keeps everything it already knows),
+// or start a new one with an id Hive chose.  session = { id, resume: boolean }
+export function sessionArgs(name, args, session) {
+  if (!session?.id) return args;
+  const out = [...args];
+  if (name === 'claude') out.push(...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]));
+  else if (name === 'gemini') out.push(...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]));
+  else if (name === 'codex' && session.resume) {
+    // codex exec [options] resume <id> -
+    const i = out.lastIndexOf('-');
+    out.splice(i >= 0 ? i : out.length, 0, 'resume', session.id);
+  }
+  return out;
+}
+
+export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session } = {}) {
   const mcpConfig = path.join(hiveDir, 'mcp.json');
-  const args = fill(upgradeArgs(name, agentCfg.args || []), {
+  const args = fill(sessionArgs(name, upgradeArgs(name, agentCfg.args || []), session), {
     mcpConfig,
     hiveBin: HIVE_BIN,
     hiveDir,

@@ -112,7 +112,7 @@ export class Store {
     return t;
   }
 
-  addTask({ title, description = '', prefer = null, by = 'user' }) {
+  addTask({ title, description = '', prefer = null, by = 'user', message = null, attachments = [] }) {
     const task = {
       id: newId('t'),
       title,
@@ -125,6 +125,9 @@ export class Store {
       handoff: null,
       reviews: [],
       history: [{ at: now(), by, event: 'created' }],
+      // the task is also a conversation that any AI can continue
+      messages: [{ id: newId('msg'), at: now(), role: 'user', by, text: message || (description ? `${title}\n\n${description}` : title), attachments }],
+      sessions: {},
     };
     this.update('tasks.json', [], (tasks) => tasks.push(task));
     return task;

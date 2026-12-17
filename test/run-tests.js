@@ -135,8 +135,8 @@ await test('Claude hits limit → Codex takes over → Gemini reviews (asks for 
 
   const prompts = fs.readFileSync(path.join(dir, '.hive', 'mock-prompts.log'), 'utf8');
   assert.match(prompts, /=== codex[\s\S]*Use tabs not spaces/, 'codex receives shared memory');
-  assert.match(prompts, /previous teammate \(claude\) was cut off \(limit\)/, 'codex told claude was cut off');
-  assert.match(prompts, /A reviewer asked for changes[\s\S]*missing a trailing newline/, 'fix round gets review feedback');
+  assert.match(prompts, /Claude was working on this but was cut off \(limit\)/, 'codex told claude was cut off');
+  assert.match(prompts, /=== codex\n## New in this conversation since your last reply[\s\S]*missing a trailing newline[\s\S]*reviewer's latest message above lists problems/, 'fix round resumes codex with the review feedback');
 
   const status = hive(dir, 'status').stdout;
   assert.match(status, /✕ claude .*cooling down/);
@@ -257,6 +257,77 @@ await test('web app: projects, tasks run with review, security checks', async ()
     const cfg = json(dir, 'config.json');
     assert.deepEqual([cfg.order[0], cfg.agents.gemini.dailyTokenBudget], ['gemini', 5000]);
     assert.match(await (await fetch(base)).text(), /<title>Hive<\/title>/);
+  } finally {
+    child.kill();
+  }
+});
+
+await test('web app: chat — reply continues the same AI session, files are listed, uploads and file serving', async () => {
+  const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
+  const { child, base, call } = await startApp(dir);
+  const waitIdle = async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await call('GET', '/api/state')).body;
+      if (!s.jobs.some((j) => j.status === 'running')) return s;
+      await sleep(150);
+    }
+    throw new Error('still running');
+  };
+  try {
+    // upload a file into the project
+    const up = await fetch(`${base}/api/upload?name=${encodeURIComponent('../clip one.mp4')}`, { method: 'POST', headers: { 'x-hive': '1' }, body: Buffer.from('0123456789') });
+    const att = await up.json();
+    assert.equal(att.path, 'uploads/clip one.mp4');
+    assert.ok(fs.existsSync(path.join(dir, 'uploads', 'clip one.mp4')));
+    const again = await (await fetch(`${base}/api/upload?name=clip%20one.mp4`, { method: 'POST', headers: { 'x-hive': '1' }, body: 'x' })).json();
+    assert.equal(again.path, 'uploads/clip one (2).mp4', 'never overwrites');
+
+    // start a chat from a message (no review)
+    const t = (await call('POST', '/api/tasks', { message: 'Make a greeting file\nplease', attachments: [att.path], review: false, run: true })).body;
+    assert.equal(t.title, 'Make a greeting file');
+    await waitIdle();
+    let chat = (await call('GET', `/api/tasks/${t.id}`)).body;
+    assert.deepEqual(chat.messages.map((m) => m.role), ['user', 'assistant']);
+    assert.match(chat.messages[0].text, /uploads\/clip one\.mp4/);
+    const reply = chat.messages[1];
+    assert.equal(reply.agent, 'claude');
+    assert.equal(reply.status, 'ok');
+    assert.equal(reply.text, 'Created hello.txt.', 'handoff block hidden from the reply');
+    assert.deepEqual(reply.files.created, ['hello.txt']);
+    assert.ok(reply.steps.length > 0);
+    assert.equal(chat.sessions.claude.id, 's1');
+
+    // follow-up message resumes Claude's own session with only the new message
+    await call('POST', `/api/tasks/${t.id}/message`, { text: 'Now make it shout' });
+    await waitIdle();
+    chat = (await call('GET', `/api/tasks/${t.id}`)).body;
+    assert.deepEqual(chat.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant']);
+    const log = fs.readFileSync(path.join(dir, '.hive', 'mock-prompts.log'), 'utf8').split('=== ').filter(Boolean);
+    assert.equal(log.length, 2);
+    assert.match(log[0], /ARGS: .*--session-id [0-9a-f-]{36}/);
+    assert.match(log[1], /^claude\n## New in this conversation since your last reply[\s\S]*Now make it shout/);
+    assert.ok(!log[1].includes('Make a greeting file'), 'old messages are not re-sent on resume');
+    assert.match(log[1], /ARGS: .*--resume s1/);
+    assert.deepEqual(chat.messages[3].files.modified, ['hello.txt']);
+
+    // serve files from the project, with ranges, and refuse anything outside it
+    const raw = await fetch(`${base}/api/files/raw?path=hello.txt`);
+    assert.equal(raw.status, 200);
+    assert.equal(await raw.text(), 'written by claude\n');
+    const part = await fetch(`${base}/api/files/raw?path=${encodeURIComponent('uploads/clip one.mp4')}`, { headers: { range: 'bytes=2-5' } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-type'), 'video/mp4');
+    assert.equal(await part.text(), '2345');
+    assert.equal((await fetch(`${base}/api/files/raw?path=${encodeURIComponent('../../etc/passwd')}`)).status, 403);
+    assert.equal((await fetch(`${base}/api/files/raw?path=nope.txt`)).status, 404);
+    assert.equal((await call('POST', '/api/files/open', { path: '../outside' })).status, 403);
+    const listing = (await call('GET', '/api/files')).body;
+    assert.ok(listing.items.some((i) => i.name === 'uploads' && i.dir) && listing.items.some((i) => i.name === 'hello.txt'));
+    // state lists chats without the full conversation
+    const st = (await call('GET', '/api/state')).body;
+    const sum = st.tasks.find((x) => x.id === t.id);
+    assert.equal(sum.messages, undefined);
+    assert.equal(sum.lastMessage.role, 'assistant');
   } finally {
     child.kill();
   }

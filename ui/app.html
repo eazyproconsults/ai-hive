@@ -145,6 +145,57 @@
   .tcard .now { font-size: 12.5px; margin-top: 7px; padding: 6px 8px; border-radius: 7px; background: var(--ok-bg); color: var(--ink); display: flex; gap: 6px; }
   .tcard .now span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 10px 16px; border-radius: 10px; z-index: 40; font-size: 13.5px; max-width: 90vw; }
+
+  /* chat */
+  .chat { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; height: calc(100vh - 110px); min-height: 480px; }
+  @media (max-width: 820px) { .chat { grid-template-columns: 1fr; height: auto; } .chat-list { max-height: 220px; } }
+  .chat-list { display: flex; flex-direction: column; overflow: hidden; }
+  .chat-list .items { overflow-y: auto; flex: 1; }
+  .citem { padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .citem:hover { background: var(--soft); }
+  .citem.on { background: var(--soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .citem .t { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+  .citem .s { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-main { display: flex; flex-direction: column; overflow: hidden; }
+  .chat-head { padding: 12px 18px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .chat-head .title { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .where { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .where code { background: var(--soft); padding: 1px 6px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+  .msgs { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { display: flex; gap: 10px; max-width: 860px; width: 100%; }
+  .msg.user { align-self: flex-end; justify-content: flex-end; }
+  .msg.user .bubble { background: var(--ink); color: var(--panel); border-color: var(--ink); max-width: 78%; }
+  .msg.user .bubble a { color: inherit; }
+  .avatar { width: 30px; height: 30px; border-radius: 8px; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
+  .bubble { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 10px 14px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .msg.assistant .bubble { flex: 1; }
+  .bubble .by { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; font-size: 12.5px; flex-wrap: wrap; }
+  .md p { margin: 0 0 8px; } .md p:last-child { margin-bottom: 0; }
+  .md ul, .md ol { margin: 4px 0 8px; padding-left: 22px; }
+  .md h3, .md h4 { margin: 10px 0 6px; font-size: 14.5px; }
+  .md code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .msg.user .md code { background: rgba(255,255,255,.15); }
+  .md pre code { background: none; padding: 0; }
+  .event { align-self: center; font-size: 12.5px; color: var(--muted); background: var(--soft); padding: 5px 12px; border-radius: 99px; max-width: 90%; text-align: center; }
+  .event.bad { background: var(--bad-bg); color: var(--bad); }
+  .event.warn { background: var(--warn-bg); color: var(--warn); }
+  .files { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .files .lbl { font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; }
+  .fchip { display: flex; gap: 8px; align-items: center; padding: 5px 0; font-size: 13px; flex-wrap: wrap; }
+  .fchip .fn { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; word-break: break-all; }
+  .fchip button { padding: 2px 9px; font-size: 12px; }
+  .preview { margin-top: 6px; max-width: 100%; }
+  .preview img, .preview video { max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--line); display: block; }
+  .preview audio { width: 100%; max-width: 420px; }
+  .composer { border-top: 1px solid var(--line); padding: 12px 14px; }
+  .composer textarea { min-height: 48px; max-height: 220px; resize: none; }
+  .composer .opts { display: flex; gap: 10px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .composer .opts select { width: auto; padding: 5px 8px; }
+  .att { display: inline-flex; gap: 6px; align-items: center; background: var(--soft); border-radius: 7px; padding: 3px 8px; font-size: 12.5px; margin: 0 6px 6px 0; }
+  .att button { border: 0; padding: 0 2px; background: none; }
+  .welcome { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 30px; gap: 10px; }
+  .welcome .ideas { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 640px; }
+  .welcome .ideas button { font-weight: 400; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -172,7 +223,8 @@ const BRAND = {
   gemini: { color: 'var(--gemini)', letter: 'G', signIn: 'Sign in with Google' },
 };
 const S = {
-  view: localStorage.hiveView || 'board',
+  view: localStorage.hiveView || 'chat',
+  chat: null, chatData: null, chatAgent: '', attach: [], scrollChat: false,
   projects: [], current: null, home: '', suggested: '',
   accounts: null, state: null,
   sessions: {},      // agent -> session
@@ -215,7 +267,7 @@ function patch(el, html) {
   el.innerHTML = html;
   el.querySelectorAll('[data-scroll]').forEach((x) => {
     const sv = scrolls[x.dataset.scroll];
-    if (x.classList.contains('feed') && (!sv || sv.atBottom)) x.scrollTop = x.scrollHeight; // follow new activity
+    if ((x.classList.contains('feed') || x.classList.contains('msgs')) && (!sv || sv.atBottom)) x.scrollTop = x.scrollHeight; // follow new activity
     else if (sv) x.scrollTop = sv.top;
   });
   for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i && !i.dataset.fresh) i.type === 'checkbox' ? (i.checked = v) : (i.value = v); }
@@ -286,12 +338,12 @@ function renderHeader() {
     : '<option>No project yet</option>';
   const running = (S.state?.jobs || []).filter((j) => j.status === 'running').length;
   const signedIn = (S.accounts || []).filter((a) => a.signedIn).length;
-  const tabs = [['board', 'Board'], ['accounts', 'Accounts'], ['memory', 'Memory'], ['activity', 'Activity'], ['settings', 'Settings']];
+  const tabs = [['chat', 'Chat'], ['board', 'Board'], ['accounts', 'Accounts'], ['memory', 'Memory'], ['activity', 'Activity'], ['settings', 'Settings']];
   $('nav').innerHTML = tabs.map(([k, label]) => `<button class="${S.view === k ? 'on' : ''}" onclick="go('${k}')">${label}${
     k === 'activity' && running ? `<span class="dotcount">${running}</span>` : k === 'accounts' && S.accounts && signedIn < 3 ? `<span class="dotcount">${3 - signedIn}</span>` : ''}</button>`).join('');
   const live = (S.state?.jobs || []).filter((j) => j.status === 'running');
   $('workingChip').innerHTML = live.length
-    ? `<div class="working-chip" onclick="${live[0].taskId ? `openDrawer('${live[0].taskId}')` : `go('activity')`}" title="Click to watch"><span class="pulse"></span><span>${esc(name(live[0].agent) || 'Hive')} working · ${esc(live[0].title)}${live.length > 1 ? ` (+${live.length - 1})` : ''}</span></div>`
+    ? `<div class="working-chip" onclick="${live[0].taskId ? `openChat('${live[0].taskId}')` : `go('activity')`}" title="Click to watch"><span class="pulse"></span><span>${esc(name(live[0].agent) || 'Hive')} working · ${esc(live[0].title)}${live.length > 1 ? ` (+${live.length - 1})` : ''}</span></div>`
     : '';
   $('agentDots').innerHTML = AGENTS.map((a) => {
     const acc = (S.accounts || []).find((x) => x.name === a);
@@ -305,14 +357,14 @@ function renderHeader() {
 function go(view) { S.view = view; localStorage.hiveView = view; render(); if (view === 'accounts') loadAccounts().catch(() => {}); }
 $('projectSelect').onchange = (e) => act(async () => {
   S.current = e.target.value; localStorage.hiveProject = S.current;
-  await api('POST', `/api/projects/${S.current}/select`); S.drawer = null; await loadState(); render();
+  await api('POST', `/api/projects/${S.current}/select`); S.drawer = null; S.chat = null; S.chatData = null; S.attach = []; await loadState(); render();
 });
 $('newProjectBtn').onclick = () => openModal('project');
 
 // ---------------- render dispatch ----------------
 function render() {
   renderHeader();
-  ({ board: renderBoard, accounts: renderAccounts, memory: renderMemory, activity: renderActivity, settings: renderSettings }[S.view] || renderBoard)();
+  ({ chat: renderChat, board: renderBoard, accounts: renderAccounts, memory: renderMemory, activity: renderActivity, settings: renderSettings }[S.view] || renderChat)();
   renderLayer();
 }
 
@@ -439,7 +491,7 @@ function renderBoard() {
   for (const t of S.state.tasks) (byCol[t.status === 'blocked' ? 'todo' : t.status] || byCol.todo).push(t);
   const html = `${banner}
     <div class="board-top">
-      <button class="primary big" onclick="openModal('task')">+ New task</button>
+      <button class="primary big" onclick="newChat()">+ New task</button>
       <div class="askbar"><input id="askInput" placeholder="Quick question for the team… (any AI with quota left answers)" onkeydown="if(event.key==='Enter')askTeam()">
         <select id="askAgent"><option value="">Any AI</option>${AGENTS.map((a) => `<option value="${a}">${name(a)}</option>`).join('')}</select>
         <button onclick="askTeam()">Ask</button></div>
@@ -449,17 +501,17 @@ function renderBoard() {
   patch($('main'), html);
 }
 function taskCard(t, job) {
-  const last = [...t.history].reverse().find((h) => h.summary);
+  const last = t.lastMessage ? { summary: t.lastMessage.text } : [...t.history].reverse().find((h) => h.summary);
   const status = t.status === 'blocked' ? '<span class="pill bad">blocked</span>' : job ? `<span class="pill ok"><span class="pulse" style="width:7px;height:7px"></span> ${esc(name(job.agent) || 'starting')} · ${tick(job.startedAt)}</span>` : '';
   const now = job && lastLine(job);
-  return `<div class="tcard" onclick="openDrawer('${t.id}')">
+  return `<div class="tcard" onclick="openChat('${t.id}')">
     <div class="t">${esc(t.title)}</div>
     ${now ? `<div class="now"><span>${esc(now.icon)}</span><span>${esc(now.text)}</span></div>` : last ? `<div class="last">${esc(last.summary)}</div>` : ''}
     <div class="meta">${status}${t.assignee ? `<span class="pill">${who(t.assignee)}</span>` : ''}${t.reviews.length ? `<span class="pill">${t.reviews.length} review${t.reviews.length > 1 ? 's' : ''}</span>` : ''}<span class="muted small" style="margin-left:auto">${when(t.updatedAt)}</span></div></div>`;
 }
 function askTeam() {
   const q = $('askInput').value.trim(); if (!q) return;
-  act(async () => { await api('POST', '/api/ask', { question: q, agent: $('askAgent').value }); $('askInput').value = ''; toast('Asked. Opening Activity so you can watch the answer come in.'); await refresh(); go('activity'); });
+  act(async () => { const t = await api('POST', '/api/tasks', { message: q, agent: $('askAgent').value, review: false, run: true }); $('askInput').value = ''; await refresh(); openChat(t.id); });
 }
 
 // ---------------- drawer: task details ----------------
@@ -535,7 +587,7 @@ function createProject() {
   const nm = $('npName').value.trim(); if (!nm) return toast('Give the project a name');
   act(async () => {
     const p = await api('POST', '/api/projects', { name: nm, path: S.folder?.path });
-    S.current = p.id; localStorage.hiveProject = p.id; closeLayer(); await loadProjects(); await loadState(); go('board'); toast(`Project “${p.name}” ready`);
+    S.current = p.id; localStorage.hiveProject = p.id; closeLayer(); await loadProjects(); await loadState(); go('chat'); toast(`Project “${p.name}” ready`);
   });
 }
 function createTask() {
@@ -549,6 +601,207 @@ function runTask(id) { act(async () => { await api('POST', `/api/tasks/${id}/run
 function moveTask(id, status) { act(async () => { await api('POST', `/api/tasks/${id}`, { status }); await refresh(); }); }
 function deleteTask(id) { if (confirm('Delete this task?')) act(async () => { await api('DELETE', `/api/tasks/${id}`); S.drawer = null; await refresh(); }); }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLayer(); });
+
+// ---------------- chat ----------------
+const LABEL = { work: 'worked on it', chat: 'replied', fix: 'fixed the review notes', review: 'reviewed' };
+const fileUrl = (p, v) => `/api/files/raw?path=${encodeURIComponent(p)}&project=${encodeURIComponent(S.current)}${v ? `&v=${encodeURIComponent(v)}` : ''}`;
+const MEDIA = { img: /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i, video: /\.(mp4|webm|mov|m4v|ogv)$/i, audio: /\.(mp3|wav|ogg|m4a|aac|flac)$/i };
+
+// Tiny, safe markdown: everything is escaped first.
+function md(src) {
+  const blocks = [];
+  let s = esc(src).replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<i>$2</i>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const out = [];
+  let list = null;
+  for (const line of s.split('\n')) {
+    const li = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+    if (li) {
+      const type = li[1] ? 'ol' : 'ul';
+      if (list !== type) { if (list) out.push(`</${list}>`); out.push(`<${type}>`); list = type; }
+      out.push(`<li>${li[2]}</li>`);
+      continue;
+    }
+    if (list) { out.push(`</${list}>`); list = null; }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) out.push(`<h4>${h[2]}</h4>`);
+    else if (line.trim() === '') out.push('\u0001');
+    else out.push(line + '<br>');
+  }
+  if (list) out.push(`</${list}>`);
+  return out.join('').split('\u0001').filter((p) => p.trim()).map((p) => `<p>${p.replace(/(<br>)+$/, '')}</p>`).join('')
+    .replace(/<p>(<(?:ul|ol|h4)>)/g, '$1').replace(/(<\/(?:ul|ol|h4)>)<\/p>/g, '$1')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
+}
+
+function fileRow(p, kind, v) {
+  const base = p.split('/').pop();
+  let prev = '';
+  if (kind !== 'deleted') {
+    if (MEDIA.img.test(p)) prev = `<div class="preview"><a href="${fileUrl(p, v)}" target="_blank"><img src="${fileUrl(p, v)}" alt="${esc(base)}" loading="lazy"></a></div>`;
+    else if (MEDIA.video.test(p)) prev = `<div class="preview"><video src="${fileUrl(p, v)}" controls preload="metadata"></video></div>`;
+    else if (MEDIA.audio.test(p)) prev = `<div class="preview"><audio src="${fileUrl(p, v)}" controls preload="metadata"></audio></div>`;
+  }
+  const tag = { created: '<span class="pill ok">new</span>', modified: '<span class="pill">changed</span>', deleted: '<span class="pill bad">deleted</span>' }[kind];
+  return `<div><div class="fchip">${tag}<span class="fn" title="${esc(p)}">${esc(p)}</span>${kind !== 'deleted'
+    ? `<button onclick="openFile(${esc(JSON.stringify(p))})">Open</button><button onclick="openFile(${esc(JSON.stringify(p))}, true)">Show in folder</button>` : ''}</div>${prev}</div>`;
+}
+function filesBlock(f, v) {
+  if (!f) return '';
+  const all = [...(f.created || []).map((p) => [p, 'created']), ...(f.modified || []).map((p) => [p, 'modified']), ...(f.deleted || []).map((p) => [p, 'deleted'])];
+  if (!all.length) return '';
+  const shown = all.slice(0, 12);
+  return `<div class="files"><div class="lbl">Files in your project folder (${all.length})</div>${shown.map(([p, k]) => fileRow(p, k, v)).join('')}${
+    all.length > shown.length ? `<div class="muted small">…and ${all.length - shown.length} more. <button class="link" onclick="openFile('')">Open the folder</button></div>` : ''}</div>`;
+}
+function stepsBlock(steps) {
+  if (!steps?.length) return '';
+  return `<details style="margin-top:8px"><summary>Steps it took (${steps.length})</summary><ul class="feed" style="max-height:260px">${steps.map((a) =>
+    `<li><span class="ic">${esc(a.icon)}</span><span class="tx">${esc(a.text)}</span></li>`).join('')}</ul></details>`;
+}
+function avatar(a) {
+  const b = BRAND[a];
+  return b ? `<div class="avatar" style="background:${b.color}">${b.letter}</div>` : `<div class="avatar" style="background:var(--accent)">H</div>`;
+}
+function messageHtml(m) {
+  if (m.role === 'user') {
+    const atts = (m.attachments || []).length ? `<div style="margin-top:6px">${m.attachments.map((p) => `<span class="att" style="background:rgba(255,255,255,.15)">📎 ${esc(p.split('/').pop())}</span>`).join('')}</div>` : '';
+    const text = (m.attachments || []).length ? m.text.replace(/\n*Attached files? \(in the project folder\):.*$/s, '') : m.text;
+    return `<div class="msg user"><div class="bubble"><div class="md">${md(text)}</div>${atts}</div></div>`;
+  }
+  if (m.agent === 'hive' || m.kind === 'event') return `<div class="event ${m.status === 'blocked' ? 'bad' : ''}">${esc(m.text)}</div>`;
+  if (m.status !== 'ok') return `<div class="event ${m.status === 'cancelled' ? '' : 'warn'}">${avatar(m.agent).replace('class="avatar"', 'class="avatar" style="display:inline-grid;width:18px;height:18px;font-size:10px;border-radius:5px;vertical-align:-4px;margin-right:4px"')}${esc(m.text.split('\n')[0])}</div>`;
+  const verdict = m.kind === 'review' ? (m.verdict === 'APPROVE' ? ' <span class="pill ok">approved</span>' : ' <span class="pill warn">changes requested</span>') : '';
+  const partial = m.handoff?.status === 'partial' ? ' <span class="pill warn">not finished yet</span>' : m.handoff?.status === 'blocked' ? ' <span class="pill bad">needs you</span>' : '';
+  return `<div class="msg assistant">${avatar(m.agent)}<div class="bubble">
+    <div class="by">${who(m.agent)}<span class="muted">${LABEL[m.kind] || 'replied'}</span>${verdict}${partial}<span class="grow"></span><span class="muted small">${when(m.at)}${m.durationMs ? ` · ${dur(0, m.durationMs)}` : ''}${m.tokens ? ` · ${fmt(m.tokens)} tokens` : ''}</span></div>
+    <div class="md">${md(m.text)}</div>
+    ${m.handoff?.next && m.handoff.status !== 'done' ? `<div class="muted small" style="margin-top:6px"><b>Next:</b> ${esc(m.handoff.next)}</div>` : ''}
+    ${filesBlock(m.files, m.at)}${stepsBlock(m.steps)}</div></div>`;
+}
+function liveBubble(j) {
+  const recent = (j.activity || []).slice(-8);
+  return `<div class="msg assistant">${avatar(j.agent)}<div class="bubble">
+    <div class="by"><span class="pulse"></span>${j.agent ? `${who(j.agent)} <span class="muted">${stepText(j)}</span>` : '<span class="muted">Starting…</span>'}<span class="grow"></span>
+      <span class="muted small">${tick(j.startedAt)}</span><button class="danger" style="padding:2px 10px;font-size:12px" onclick="stopJob('${j.id}')">Stop</button></div>
+    <ul class="feed" style="max-height:none;border-top:0">${recent.map((a) => `<li><span class="ic">${esc(a.icon)}</span><span class="tx">${esc(a.text)}</span></li>`).join('') || '<li class="muted"><span class="ic"><span class="spinner"></span></span><span class="tx">Waiting for the first step…</span></li>'}</ul>
+    ${(j.activity || []).length > 8 ? `<div class="muted small">${j.activity.length - 8} earlier steps · <button class="link" onclick="go('activity')">see all</button></div>` : ''}</div></div>`;
+}
+
+function composer(running) {
+  const def = S.chatAgent || '';
+  return `<div class="composer">
+    ${S.attach.length ? `<div>${S.attach.map((a, i) => `<span class="att">📎 ${esc(a.path.split('/').pop())}<button title="Remove" onclick="S.attach.splice(${i},1);render()">×</button></span>`).join('')}</div>` : ''}
+    <div class="row" style="align-items:flex-end">
+      <textarea id="chatInput" rows="2" placeholder="${S.chat ? 'Reply, ask for changes, or give the next step…' : 'What do you want done? e.g. “Make a 30-second vertical video from the clips in uploads/ with captions”'}" onkeydown="chatKey(event)" oninput="growBox(this)"></textarea>
+      <button class="primary big" id="sendBtn" onclick="sendChat()" ${running ? 'disabled title="Wait for the reply, or press Stop"' : ''}>Send</button>
+    </div>
+    <div class="opts small">
+      <button onclick="$('fileInput').click()" title="Add files: they are copied into the project's uploads folder">📎 Attach files</button>
+      <input type="file" id="fileInput" multiple class="hidden" onchange="uploadFiles(this.files)">
+      <span class="muted">Answer with</span><select id="chatAgent" onchange="S.chatAgent=this.value"><option value="">Best available AI</option>${AGENTS.map((a) => `<option value="${a}" ${def === a ? 'selected' : ''}>${name(a)}</option>`).join('')}</select>
+      <label class="row" style="gap:6px"><input type="checkbox" id="chatReview" style="width:auto" ${S.chat ? '' : S.state?.config?.review?.enabled !== false ? 'checked' : ''}> Another AI reviews it</label>
+      <span class="grow"></span><span class="muted">Enter to send · Shift+Enter for a new line</span>
+    </div></div>`;
+}
+
+function renderChat() {
+  if (!S.current) return patch($('main'), noProject());
+  if (!S.state) return patch($('main'), '<p class="muted"><span class="spinner"></span> Loading…</p>');
+  const tasks = S.state.tasks;
+  if (S.chat && !tasks.some((t) => t.id === S.chat)) { S.chat = null; S.chatData = null; }
+  const runningIds = new Set((S.state.jobs || []).filter((j) => j.status === 'running').map((j) => j.taskId));
+  const list = `<div class="card chat-list">
+    <div style="padding:12px"><button class="primary" style="width:100%" onclick="newChat()">+ New chat</button></div>
+    <div class="items" data-scroll="chatlist">${tasks.map((t) => `<div class="citem ${t.id === S.chat ? 'on' : ''}" onclick="openChat('${t.id}')">
+      <div class="t">${runningIds.has(t.id) ? '<span class="pulse" style="width:7px;height:7px"></span>' : t.status === 'blocked' ? '⚠️' : ''}<span style="overflow:hidden;text-overflow:ellipsis">${esc(t.title)}</span></div>
+      <div class="s">${t.lastMessage ? `${t.lastMessage.role === 'user' ? 'You: ' : t.lastMessage.agent && t.lastMessage.agent !== 'hive' ? name(t.lastMessage.agent) + ': ' : ''}${esc(t.lastMessage.text.replace(/[*`#]+/g, ''))}` : esc(t.description || '')}</div></div>`).join('') || '<div class="muted small" style="padding:14px">No chats yet.</div>'}</div></div>`;
+
+  const root = S.state.project?.path || '';
+  const where = `<div class="where" title="Everything the AIs make or change is saved here, on this computer">📁 Saved in <code>${esc(root)}</code><button style="padding:2px 9px;font-size:12px" onclick="openFile('')">Open folder</button></div>`;
+  let right;
+  if (!S.chat) {
+    const ideas = ['Build a simple landing page for my business', 'Turn the video in uploads/ into 3 short clips with captions', 'Write a README for this project', 'Find and fix bugs in this code'];
+    right = `<div class="card chat-main"><div class="welcome">
+      <h1>What should the team work on?</h1>
+      <p class="muted" style="max-width:560px;margin:0">Type a task like you would in any AI chat. One AI does it, another can review it, and you can keep chatting to ask for changes. Whatever they make is saved straight into your project folder.</p>
+      ${where}
+      <div class="ideas">${ideas.map((i) => `<button onclick="$('chatInput').value=${esc(JSON.stringify(i))};$('chatInput').focus()">${esc(i)}</button>`).join('')}</div>
+    </div>${composer(false)}</div>`;
+  } else {
+    const t = tasks.find((x) => x.id === S.chat);
+    const d = S.chatData?.id === S.chat ? S.chatData : null;
+    const job = (S.state.jobs || []).find((j) => j.taskId === S.chat);
+    const running = job?.status === 'running';
+    const status = running ? '<span class="pill ok">working</span>' : t.status === 'blocked' ? '<span class="pill bad">blocked</span>' : t.status === 'done' ? '<span class="pill ok">done</span>' : t.status === 'review' ? '<span class="pill warn">in review</span>' : '';
+    right = `<div class="card chat-main">
+      <div class="chat-head"><div class="grow" style="min-width:0"><div class="title">${esc(t.title)} ${status}</div>${where}</div>
+        ${t.status !== 'done' ? `<button onclick="moveTask('${t.id}','done')">Mark done</button>` : ''}
+        <button class="link danger" onclick="deleteChat('${t.id}')">Delete</button></div>
+      <div class="msgs" id="msgs" data-scroll="msgs-${t.id}">
+        ${d ? d.messages.map(messageHtml).join('') : '<p class="muted"><span class="spinner"></span> Loading…</p>'}
+        ${running ? liveBubble(job) : ''}
+        ${!running && job && (job.status === 'failed') ? `<div class="event bad">${esc(job.result?.error || 'Something went wrong')}</div>` : ''}
+      </div>
+      ${composer(running)}</div>`;
+  }
+  patch($('main'), `<div class="chat">${list}${right}</div>`);
+  const box = $('msgs');
+  if (box && S.scrollChat) { box.scrollTop = box.scrollHeight; S.scrollChat = false; }
+  const ta = $('chatInput'); if (ta) growBox(ta);
+}
+function growBox(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 220) + 'px'; }
+function chatKey(e) { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } }
+function newChat() { S.chat = null; S.chatData = null; S.attach = []; go('chat'); setTimeout(() => $('chatInput')?.focus()); }
+async function openChat(id) {
+  S.chat = id; S.drawer = null; S.attach = []; S.scrollChat = true;
+  if (S.view !== 'chat') go('chat'); else render();
+  await loadChat(); S.scrollChat = true; render();
+}
+async function loadChat() {
+  if (!S.chat || !S.current) return;
+  try {
+    const d = await api('GET', `/api/tasks/${S.chat}`);
+    const grew = !S.chatData || S.chatData.id !== d.id || d.messages.length !== S.chatData.messages.length;
+    S.chatData = d;
+    if (grew) S.scrollChat = true;
+  } catch { S.chatData = null; }
+}
+async function sendChat() {
+  const text = $('chatInput').value.trim();
+  if (!text && !S.attach.length) return;
+  const agent = $('chatAgent').value, review = $('chatReview').checked, attachments = S.attach.map((a) => a.path);
+  $('sendBtn').disabled = true;
+  await act(async () => {
+    if (S.chat) await api('POST', `/api/tasks/${S.chat}/message`, { text, agent, review, attachments });
+    else { const t = await api('POST', '/api/tasks', { message: text, agent, review, attachments, run: true }); S.chat = t.id; }
+    $('chatInput').value = ''; $('chatInput').dataset.fresh = '1'; S.attach = []; S.scrollChat = true;
+    await refresh();
+    delete $('chatInput')?.dataset.fresh;
+  });
+  if ($('sendBtn')) $('sendBtn').disabled = false;
+}
+async function uploadFiles(files) {
+  for (const f of files) {
+    toast(`Copying ${f.name} into the project…`);
+    try {
+      const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-hive': '1', 'x-project': S.current, 'content-type': 'application/octet-stream' }, body: f });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      S.attach.push(j);
+    } catch (e) { toast(`${f.name}: ${e.message}`); }
+  }
+  if (files.length) toast('Attached. The AI will find them in the uploads folder.');
+  render();
+}
+function openFile(p, reveal) { act(async () => { await api('POST', '/api/files/open', { path: p, reveal: !!reveal }); toast(p ? (reveal ? 'Shown in your file manager' : 'Opened on your computer') : 'Opened the project folder'); }); }
+function deleteChat(id) {
+  if (!confirm('Delete this chat? Files the AIs made stay in your project folder.')) return;
+  act(async () => { await api('DELETE', `/api/tasks/${id}`); S.chat = null; S.chatData = null; await refresh(); });
+}
 
 // ---------------- memory ----------------
 function renderMemory() {
@@ -621,6 +874,7 @@ function resetLimits() { act(async () => { await api('POST', '/api/reset-limits'
 // ---------------- loop ----------------
 async function refresh() {
   await loadState();
+  if (S.view === 'chat' && S.chat) await loadChat();
   if (S.view !== 'accounts') render(); else { renderHeader(); renderLayer(); }
 }
 (async function start() {
