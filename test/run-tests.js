@@ -114,6 +114,9 @@ await test('permissions: ask mode routes Claude to the approval pop-up; allow-ev
   assert.ok(all.join(' ').includes('--permission-mode bypassPermissions') && !all.includes('acceptEdits') && !all.includes('--permission-prompt-tool'));
   assert.ok(permissionArgs('codex', d.agents.codex.args, {}).includes('sandbox_workspace_write.network_access=true'));
   assert.ok(permissionArgs('codex', d.agents.codex.args, { mode: 'all' }).includes('--dangerously-bypass-approvals-and-sandbox'));
+  const old = permissionArgs('codex', ['exec', '--json', '--full-auto', '--skip-git-repo-check', '-'], {});
+  assert.deepEqual(old.slice(0, 6), ['exec', '--json', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=true'], 'old saved configs drop --full-auto (removed in new Codex)');
+  assert.ok(!permissionArgs('codex', d.agents.codex.args, { mode: 'all' }).includes('workspace-write'));
   assert.equal(ruleFor('Bash', { command: 'python scout.py' }), 'Bash(python scout.py)');
   assert.equal(ruleFor('WebFetch', { url: 'https://news.example.com/a' }), 'WebFetch(domain:news.example.com)');
   assert.equal(describeRequest('WebSearch', { query: 'news' }).title, 'search the web');

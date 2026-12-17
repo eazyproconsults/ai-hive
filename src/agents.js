@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { TOOLS_DIR, secretEnv } from './home.js';
 import { createActivityParser } from './activity.js';
@@ -33,7 +34,7 @@ export function defaultConfig() {
         enabled: true,
         command: 'codex',
         args: [
-          'exec', '--json', '--full-auto', '--skip-git-repo-check',
+          'exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check',
           '-c', 'mcp_servers.hive.command="node"',
           '-c', 'mcp_servers.hive.args=[{hiveBinJson},"mcp"]',
           '-c', 'mcp_servers.hive.env={HIVE_DIR={hiveDirJson}}',
@@ -58,7 +59,7 @@ export function defaultConfig() {
 const LIMIT_RE =
   /usage limit|rate[ _-]?limit|quota|resource[_ ]exhausted|\b429\b|too many requests|limit reached|exceeded your|out of credits|credit balance is too low|hit your (usage )?limit|try again (at|in|later)/i;
 const AUTH_RE =
-  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login|set an auth method|api key not valid/i;
+  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login|set an auth method|api key not valid|manual authorization is required/i;
 
 // Find a CLI: first on your PATH, then in the copy Hive installed for you (~/.ai-hive/tools).
 const resolved = new Map();
@@ -269,14 +270,22 @@ export function permissionArgs(name, args, { mode = 'ask', allow = [], canAsk = 
       if (allow.length) a >= 0 ? out.splice(a + 1, 0, ...allow) : out.push('--allowedTools', ...allow);
     }
   } else if (name === 'codex') {
-    const i = out.indexOf('--full-auto');
+    const fa = out.indexOf('--full-auto');
+    if (fa >= 0) out.splice(fa, 1, '--sandbox', 'workspace-write');
+    const i = out.indexOf('--sandbox') >= 0 ? out.indexOf('--sandbox') + 1 : -1;
     if (mode === 'all') {
-      if (i >= 0) out.splice(i, 1, '--dangerously-bypass-approvals-and-sandbox');
+      if (i >= 0) out.splice(i - 1, 2, '--dangerously-bypass-approvals-and-sandbox');
     } else if (i >= 0 && !out.some((x) => String(x).startsWith('sandbox_workspace_write.network_access'))) {
       out.splice(i + 1, 0, '-c', 'sandbox_workspace_write.network_access=true');
     }
   }
   return out;
+}
+
+// Signed in with Google but Gemini's settings don't say so: tell it directly, or it refuses to start.
+function geminiAuthEnv(name) {
+  if (name !== 'gemini' || process.env.GEMINI_API_KEY || secretEnv('gemini').GEMINI_API_KEY) return {};
+  return fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json')) ? { GOOGLE_GENAI_USE_GCA: 'true' } : {};
 }
 
 export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
@@ -298,6 +307,7 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     HIVE_AGENT: name,
     // Gemini refuses to run in the background in a folder it hasn't been told to trust; this is your project folder.
     GEMINI_CLI_TRUST_WORKSPACE: 'true',
+    ...geminiAuthEnv(name),
     HIVE_DEPTH: String(Number(process.env.HIVE_DEPTH || 0) + 1),
   };
   const started = Date.now();

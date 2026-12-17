@@ -75,10 +75,14 @@ function mergeGeminiSettings(fn) {
   fs.mkdirSync(GEMINI_HOME(), { recursive: true });
   const file = path.join(GEMINI_HOME(), 'settings.json');
   let s = {};
-  try {
-    s = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {}
-  fn(s);
+  if (fs.existsSync(file)) {
+    try {
+      s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return; // not plain JSON (e.g. has comments): leave the person's file alone
+    }
+  }
+  if (fn(s) === false) return;
   fs.writeFileSync(file, JSON.stringify(s, null, 2));
 }
 
@@ -134,6 +138,13 @@ export async function accountStatus(name) {
   // gemini has no status command: look at its credential files
   if (key) return { ...withVersion, signedIn: true, method: 'API key', detail: `API key …${key.slice(-4)}` };
   if (fs.existsSync(path.join(GEMINI_HOME(), 'oauth_creds.json'))) {
+    // Signed in with Google, but Gemini also needs its settings to say so to run in the background.
+    mergeGeminiSettings((s) => {
+      if (s.security?.auth?.selectedType || s.selectedAuthType) return false;
+      s.security ||= {};
+      s.security.auth ||= {};
+      s.security.auth.selectedType = 'oauth-personal';
+    });
     let who = null;
     try {
       who = JSON.parse(fs.readFileSync(path.join(GEMINI_HOME(), 'google_accounts.json'), 'utf8')).active;
