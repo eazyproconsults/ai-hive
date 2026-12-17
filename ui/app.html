@@ -196,6 +196,17 @@
   .welcome { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 30px; gap: 10px; }
   .welcome .ideas { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; max-width: 640px; }
   .welcome .ideas button { font-weight: 400; font-size: 13px; }
+
+  /* approvals */
+  #approvals { position: fixed; right: 20px; bottom: 20px; z-index: 30; display: flex; flex-direction: column; gap: 12px; width: min(440px, calc(100vw - 40px)); }
+  .approval { background: var(--panel); border: 2px solid var(--accent); border-radius: 14px; padding: 14px 16px; box-shadow: 0 10px 40px rgba(0,0,0,.18); animation: pop .25s ease-out; }
+  @keyframes pop { from { transform: translateY(12px); opacity: 0; } }
+  .approval .q { display: flex; gap: 10px; align-items: center; font-weight: 600; }
+  .approval pre { max-height: 140px; }
+  .approval .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .perm-opt { display: flex; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; align-items: flex-start; }
+  .perm-opt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .perm-opt input { width: auto; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -214,6 +225,7 @@
 <main id="main"></main>
 <div id="layer"></div>
 <div id="toast" class="toast hidden"></div>
+<div id="approvals"></div>
 
 <script>
 const AGENTS = ['claude', 'codex', 'gemini'];
@@ -366,6 +378,7 @@ $('newProjectBtn').onclick = () => openModal('project');
 // ---------------- render dispatch ----------------
 function render() {
   renderHeader();
+  renderApprovals();
   ({ chat: renderChat, board: renderBoard, accounts: renderAccounts, memory: renderMemory, activity: renderActivity, settings: renderSettings }[S.view] || renderChat)();
   renderLayer();
 }
@@ -859,6 +872,15 @@ function renderSettings() {
         <label class="row" style="gap:8px"><input type="checkbox" data-fresh="1" style="width:auto" ${c.review?.enabled !== false ? 'checked' : ''} onchange="saveSettings({review:this.checked})"> Another AI reviews every finished task</label>
       </div>
       <div class="card pad stack">
+        <h2>Permissions</h2>
+        <div class="muted small" style="margin-top:0">What the AIs may do on your computer without asking you first.</div>
+        <label class="perm-opt ${c.permissions !== 'all' ? 'on' : ''}"><input type="radio" name="perm" data-fresh="1" ${c.permissions !== 'all' ? 'checked' : ''} onchange="setPermissions('ask')">
+          <span><b>Ask me first</b> <span class="pill">recommended</span><br><span class="muted small">They can create and edit files in the project folder. Before Claude runs a command, searches the web or opens a page, a pop-up appears here (with a sound and a desktop alert) so you can allow it once, always, or not at all. Codex works inside its own safety sandbox with internet access. Gemini can't pause to ask, so it's allowed to act on its own.</span></span></label>
+        <label class="perm-opt ${c.permissions === 'all' ? 'on' : ''}"><input type="radio" name="perm" data-fresh="1" ${c.permissions === 'all' ? 'checked' : ''} onchange="setPermissions('all')">
+          <span><b>Allow everything</b><br><span class="muted small">No questions: any command, internet and file. Fastest, but only use it on a project you've backed up.</span></span></label>
+        ${c.permissions !== 'all' && (c.allowTools || []).length ? `<div><div class="field">Always allowed</div>${c.allowTools.map((r) => `<div class="row small" style="padding:4px 0"><code class="grow" style="word-break:break-all">${esc(r)}</code><button class="link danger" onclick='removeAllow(${esc(JSON.stringify(r))})'>remove</button></div>`).join('')}</div>` : ''}
+      </div>
+      <div class="card pad stack">
         <h2>Usage today</h2>
         <table><tr><th>AI</th><th>Tokens today</th><th>Daily budget</th><th>Status</th></tr>
         ${S.state.agents.map((a) => `<tr><td>${who(a.name)}</td><td>${fmt(a.tokensToday)}<div class="meter"><i style="width:${a.budget ? Math.min(100, (a.tokensToday / a.budget) * 100) : 0}%;background:${BRAND[a.name]?.color}"></i></div></td>
@@ -873,11 +895,52 @@ function saveBudget(a, v) { saveSettings({ budgets: { [a]: v } }); }
 function saveSettings(b) { act(async () => { await api('POST', '/api/settings', b); await refresh(); toast('Saved'); }); }
 function resetLimits() { act(async () => { await api('POST', '/api/reset-limits'); await refresh(); toast('Cleared'); }); }
 
+
+// ---------------- approvals: an AI asks before doing something ----------------
+const seenApprovals = new Set();
+function renderApprovals() {
+  const list = S.state?.approvals || [];
+  const box = $('approvals');
+  document.title = list.length ? `(${list.length}) Needs your OK · Hive` : 'Hive';
+  const sig = list.map((x) => x.id).join() + ('Notification' in window ? Notification.permission : '') + S.current;
+  if (sig === renderApprovals.sig) return; // unchanged: don't redraw (keeps the pop-up steady)
+  renderApprovals.sig = sig;
+  if (!list.length) { box.innerHTML = ''; return; }
+  for (const a of list) if (!seenApprovals.has(a.id)) { seenApprovals.add(a.id); alertPerson(a); }
+  const notif = 'Notification' in window && Notification.permission === 'default'
+    ? `<div class="small" style="margin-top:8px"><button class="link" onclick="Notification.requestPermission().then(renderApprovals)">Turn on desktop alerts</button> <span class="muted">so you're told even when Hive isn't on screen</span></div>` : '';
+  patch(box, list.map((a) => `<div class="approval">
+    <div class="q">${avatar(a.agent)}<span>${who(a.agent)} wants to ${esc(a.title)}</span></div>
+    ${a.why ? `<div class="muted small" style="margin-top:6px">${esc(a.why)}</div>` : ''}
+    ${a.detail ? `<pre>${esc(a.detail)}</pre>` : ''}
+    <div class="muted small" style="margin-top:6px">${a.projectId !== S.current ? `In project <b>${esc(a.projectName)}</b> · ` : ''}asked ${tick(a.at, ' ago')}</div>
+    <div class="btns"><button class="primary" onclick="decide('${a.id}','allow')">Allow</button><button onclick="decide('${a.id}','always')">${esc(a.always || 'Always allow')}</button><span class="grow"></span><button class="danger" onclick="decide('${a.id}','deny')">Don't allow</button></div>
+    ${notif}</div>`).join(''));
+}
+function decide(id, decision) {
+  act(async () => { await api('POST', `/api/approvals/${id}`, { decision }); toast(decision === 'deny' ? 'Not allowed. The AI was told.' : 'Allowed. The AI carries on.'); await refresh(); });
+}
+function alertPerson(a) {
+  try { // short chime
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [660, 880].forEach((f, i) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.12, ctx.currentTime + i * 0.16); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.16 + 0.15); o.start(ctx.currentTime + i * 0.16); o.stop(ctx.currentTime + i * 0.16 + 0.16); });
+  } catch {}
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try { const n = new Notification(`${name(a.agent)} needs your OK`, { body: `Wants to ${a.title}${a.detail ? ':\n' + a.detail.slice(0, 140) : ''}`, tag: a.id, requireInteraction: true }); n.onclick = () => { window.focus(); n.close(); }; } catch {}
+  }
+}
+function setPermissions(mode) {
+  if (mode === 'all' && !confirm('Let the AIs run any command, use the internet and change any file, without asking you?\n\nOnly choose this if your project is backed up (for example in git).')) return render();
+  saveSettings({ permissions: mode });
+}
+function removeAllow(rule) { saveSettings({ allowTools: S.state.config.allowTools.filter((r) => r !== rule) }); }
+
 // ---------------- loop ----------------
 async function refresh() {
   await loadState();
   if (S.view === 'chat' && S.chat) await loadChat();
-  if (S.view !== 'accounts') render(); else { renderHeader(); renderLayer(); }
+  if (S.view !== 'accounts') render(); else { renderHeader(); renderLayer(); renderApprovals(); }
 }
 (async function start() {
   try { const v = await api('GET', '/api/version'); S.build = v.build; $('ver').textContent = v.version; } catch {}
@@ -887,8 +950,9 @@ async function refresh() {
     if (S.accounts && !S.accounts.some((a) => a.signedIn) && !localStorage.hiveView) go('accounts');
   });
   const loop = async () => {
-    if (!document.hidden) await refresh().catch(() => {});
     const busy = (S.state?.jobs || []).some((j) => j.status === 'running');
+    // keep checking while an AI works, even in a background tab, so approval requests reach you
+    if (!document.hidden || busy) await refresh().catch(() => {});
     setTimeout(loop, busy ? 1200 : 3000);
   };
   setTimeout(loop, 1200);

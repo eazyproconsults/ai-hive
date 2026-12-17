@@ -1,6 +1,6 @@
 {
   "name": "ai-hive",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Claude, Codex and Gemini as one team: sign in once in a web app, shared memory and tasks, automatic failover on limits, cross-review.",
   "type": "module",
   "bin": { "hive": "bin/hive.js" },

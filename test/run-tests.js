@@ -102,6 +102,23 @@ await test('detects limits / auth and reads reset times', () => {
   assert.ok(inTwoHours > 7.1e6 && inTwoHours < 7.3e6);
 });
 
+await test('permissions: ask mode routes Claude to the approval pop-up; allow-everything mode skips questions', async () => {
+  const { permissionArgs, defaultConfig } = await import('../src/agents.js');
+  const { ruleFor, describeRequest } = await import('../src/server.js');
+  const d = defaultConfig();
+  const ask = permissionArgs('claude', d.agents.claude.args, { mode: 'ask', allow: ['WebSearch'], canAsk: true });
+  assert.ok(ask.join(' ').includes('--permission-mode acceptEdits'));
+  assert.ok(ask.join(' ').includes('--permission-prompt-tool mcp__hive__hive_approve'));
+  assert.equal(ask[ask.indexOf('--allowedTools') + 1], 'WebSearch');
+  const all = permissionArgs('claude', d.agents.claude.args, { mode: 'all' });
+  assert.ok(all.join(' ').includes('--permission-mode bypassPermissions') && !all.includes('acceptEdits') && !all.includes('--permission-prompt-tool'));
+  assert.ok(permissionArgs('codex', d.agents.codex.args, {}).includes('sandbox_workspace_write.network_access=true'));
+  assert.ok(permissionArgs('codex', d.agents.codex.args, { mode: 'all' }).includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.equal(ruleFor('Bash', { command: 'python scout.py' }), 'Bash(python scout.py)');
+  assert.equal(ruleFor('WebFetch', { url: 'https://news.example.com/a' }), 'WebFetch(domain:news.example.com)');
+  assert.equal(describeRequest('WebSearch', { query: 'news' }).title, 'search the web');
+});
+
 await test('parses handoff and verdict', () => {
   const h = parseHandoff('work\n## HANDOFF\nstatus: partial\nsummary: did A\nnext_steps: do B\nmemory:\n- fact one\n- <durable fact worth remembering, or leave empty>\n');
   assert.deepEqual([h.status, h.summary, h.next, h.memory], ['partial', 'did A', 'do B', ['fact one']]);

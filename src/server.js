@@ -90,9 +90,36 @@ async function stopOther(port) {
   }
 }
 
+/** The "Always allow" rule for a request, in Claude's own allow-list syntax. */
+export function ruleFor(tool, input) {
+  if (tool === 'Bash' && input.command) return `Bash(${input.command})`;
+  if (tool === 'WebFetch' && input.url) {
+    try {
+      return `WebFetch(domain:${new URL(input.url).hostname})`;
+    } catch {}
+  }
+  return String(tool || '');
+}
+
+/** Plain-English description of what the AI wants to do. */
+export function describeRequest(tool, input) {
+  const files = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
+  if (tool === 'Bash') return { title: 'run a command on your computer', detail: input.command || '', why: input.description || '', always: 'Always allow this exact command' };
+  if (tool === 'WebSearch') return { title: 'search the web', detail: input.query || '', always: 'Always allow web searches' };
+  if (tool === 'WebFetch') {
+    let host = '';
+    try { host = new URL(input.url).hostname; } catch {}
+    return { title: 'open a web page', detail: input.url || '', always: `Always allow ${host || 'this site'}` };
+  }
+  if (files.includes(tool)) return { title: 'change a file', detail: input.file_path || input.notebook_path || '', always: `Always allow ${tool}` };
+  if (String(tool).startsWith('mcp__')) return { title: `use the ${String(tool).split('__').slice(1).join(' ')} tool`, detail: JSON.stringify(input, null, 1).slice(0, 600), always: 'Always allow this tool' };
+  return { title: `use ${tool}`, detail: JSON.stringify(input, null, 1).slice(0, 600), always: `Always allow ${tool}` };
+}
+
 export function startServer({ port = 4321, open = true } = {}) {
   process.env.HIVE_QUIET = '1';
   const jobs = new Map(); // projectId -> [{...}]
+  const approvals = new Map(); // id -> pending question for the person
   const globalUsage = new Store(HIVE_HOME);
 
   const storeFor = (req) => {
@@ -122,6 +149,7 @@ export function startServer({ port = 4321, open = true } = {}) {
       output: '',
     };
     Object.defineProperty(job, 'controller', { value: controller, enumerable: false });
+    Object.defineProperty(job, 'allowed', { value: new Set(), enumerable: false, writable: true });
     list.unshift(job);
     list.splice(20);
     const add = (agent, icon, text) => {
@@ -131,6 +159,7 @@ export function startServer({ port = 4321, open = true } = {}) {
       job.lastActivityAt = at;
       job.output = (job.output + `${icon} ${text}\n`).slice(-20000);
     };
+    Object.defineProperty(job, 'add', { value: add, enumerable: false });
     const onEvent = (e) => {
       if (e.type === 'start') {
         job.agent = e.agent;
@@ -243,6 +272,75 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { ok: true };
   });
 
+  // ---------- approvals: an AI asks the person before doing something ----------
+  route('POST', /^\/api\/approvals$/, async (req) => {
+    const b = await body(req);
+    const root = path.dirname(path.resolve(String(b.hiveDir || '')));
+    const project = listProjects().projects.find((p) => path.resolve(p.path) === root);
+    if (!project) return { behavior: 'deny', message: 'This project is not open in Hive, so nobody can approve this.' };
+    const store = new Store(path.join(root, '.hive'));
+    const rule = ruleFor(b.tool, b.input || {});
+    const cfg = store.config();
+    if ((cfg.allowTools || []).includes(rule) || cfg.permissions === 'all') return { behavior: 'allow' };
+    const job = (jobs.get(project.id) || []).find((j) => j.status === 'running' && (j.agent === b.agent || !j.agent));
+    if (job?.allowed?.has(rule)) return { behavior: 'allow' };
+    const a = {
+      id: crypto.randomBytes(5).toString('hex'),
+      projectId: project.id,
+      projectName: project.name,
+      jobId: job?.id || null,
+      taskId: job?.taskId || null,
+      agent: b.agent,
+      tool: String(b.tool || ''),
+      rule,
+      ...describeRequest(b.tool, b.input || {}),
+      at: new Date().toISOString(),
+    };
+    job?.add?.(b.agent, '✋', `Waiting for your OK: ${a.title}${a.detail ? ` (${a.detail.split('\n')[0].slice(0, 120)})` : ''}`);
+    return new Promise((resolve) => {
+      const done = (r) => {
+        if (!approvals.has(a.id)) return;
+        approvals.delete(a.id);
+        clearTimeout(timer);
+        job?.controller?.signal.removeEventListener('abort', onAbort);
+        resolve(r);
+      };
+      const onAbort = () => done({ behavior: 'deny', message: 'Stopped by the person.' });
+      const timer = setTimeout(() => {
+        job?.add?.(b.agent, '⌛', `No answer after 15 minutes, so it was not allowed: ${a.title}`);
+        done({ behavior: 'deny', message: 'Nobody answered the approval request within 15 minutes. Do not retry; tell the person what you need permission for.' });
+      }, 15 * 60 * 1000);
+      job?.controller?.signal.addEventListener('abort', onAbort);
+      req.on('close', () => done({ behavior: 'deny', message: 'gone' }));
+      Object.defineProperty(a, 'decide', { value: done, enumerable: false });
+      approvals.set(a.id, a);
+    });
+  });
+  route('POST', /^\/api\/approvals\/(\w+)$/, async (req, m) => {
+    const a = approvals.get(m[1]);
+    if (!a) err(404, 'That request is no longer waiting (the AI may have finished or been stopped).');
+    const b = await body(req);
+    const job = (jobs.get(a.projectId) || []).find((j) => j.id === a.jobId);
+    if (b.decision === 'deny') {
+      job?.add?.(a.agent, '🚫', `You said no: ${a.title}`);
+      a.decide({ behavior: 'deny', message: `The person said no${b.note ? `: ${b.note}` : ''}. Do not try this again; find another way or explain what you need.` });
+      return { ok: true };
+    }
+    if (b.decision === 'always') {
+      const store = new Store(path.join(getProject(a.projectId).path, '.hive'));
+      store.update('config.json', {}, (cfg) => {
+        cfg.allowTools = [...new Set([...(cfg.allowTools || []), a.rule])];
+      });
+    }
+    if (job) {
+      job.allowed ||= new Set();
+      job.allowed.add(a.rule);
+    }
+    job?.add?.(a.agent, '👍', `You allowed${b.decision === 'always' ? ' (always)' : ''}: ${a.title}`);
+    a.decide({ behavior: 'allow' });
+    return { ok: true };
+  });
+
   // ---------- project work ----------
   route('GET', /^\/api\/state$/, (req) => {
     const { project, store } = storeFor(req);
@@ -250,12 +348,13 @@ export function startServer({ port = 4321, open = true } = {}) {
     return {
       build: BUILD,
       project,
-      config: { order: cfg.order, strategy: cfg.strategy, review: cfg.review, timeoutMinutes: cfg.timeoutMinutes, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
+      config: { permissions: cfg.permissions || 'ask', allowTools: cfg.allowTools || [], order: cfg.order, strategy: cfg.strategy, review: cfg.review, timeoutMinutes: cfg.timeoutMinutes, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
       agents: cfg.order.map((n) => agentStatus(store, n)),
       tasks: store.tasks().slice().reverse().map(summary),
       memory: store.memory().slice().reverse(),
       runs: store.runs(25).map(({ prompt, ...r }) => ({ ...r, text: (r.text || '').slice(0, 4000) })),
       jobs: jobs.get(project.id) || [],
+      approvals: [...approvals.values()],
     };
   });
   route('POST', /^\/api\/tasks$/, async (req) => {
@@ -373,6 +472,8 @@ export function startServer({ port = 4321, open = true } = {}) {
       if (Array.isArray(b.order) && b.order.every((n) => cfg.agents[n])) cfg.order = b.order;
       if (['order', 'most-budget-left'].includes(b.strategy)) cfg.strategy = b.strategy;
       if (typeof b.review === 'boolean') cfg.review.enabled = b.review;
+      if (['ask', 'all'].includes(b.permissions)) cfg.permissions = b.permissions;
+      if (Array.isArray(b.allowTools)) cfg.allowTools = b.allowTools.map(String);
       for (const [n, v] of Object.entries(b.budgets || {})) if (cfg.agents[n]) cfg.agents[n].dailyTokenBudget = Number(v) || null;
       return { ok: true };
     });
@@ -418,6 +519,7 @@ export function startServer({ port = 4321, open = true } = {}) {
   const listen = () => server.listen(port, '127.0.0.1');
   server.on('listening', () => {
     const url = `http://localhost:${port}`;
+    process.env.HIVE_SERVER = `http://127.0.0.1:${port}`; // lets the AIs ask you for permission
     console.log(`\n  Hive ${VERSION} is running →  ${url}\n  (keep this window open; close it to stop Hive)\n`);
     if (open) openBrowser(url);
   });

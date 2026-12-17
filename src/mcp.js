@@ -1,6 +1,7 @@
 // Minimal MCP server (stdio, JSON-RPC, no dependencies).
 // Gives every AI the same tools: shared memory, shared tasks, and asking a teammate.
 import readline from 'node:readline';
+import http from 'node:http';
 import { Store } from './store.js';
 import { ask, agentStatus } from './orchestrator.js';
 
@@ -72,6 +73,43 @@ const TOOLS = [
   },
 ];
 
+// Claude calls this (via --permission-prompt-tool) when it wants to do something that needs your OK.
+// The question is shown in the Hive app; this waits for your answer.
+const APPROVE = {
+  name: 'hive_approve',
+  description: 'Internal: asks the person using Hive to approve an action. Called automatically; do not call it yourself.',
+  inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name'] },
+  run: (s, a) => askPerson(a),
+};
+
+function askPerson(a) {
+  const deny = (message) => JSON.stringify({ behavior: 'deny', message });
+  const server = process.env.HIVE_SERVER;
+  if (!server) return Promise.resolve(deny('Nobody is available to approve this. In the Hive app, Settings → Permissions controls what the AIs may do.'));
+  const body = JSON.stringify({ hiveDir: process.env.HIVE_DIR, agent: me(), tool: a.tool_name, input: a.input || {} });
+  return new Promise((resolve) => {
+    const u = new URL('/api/approvals', server);
+    const req = http.request(
+      { host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { 'content-type': 'application/json', 'x-hive': '1', 'content-length': Buffer.byteLength(body) } },
+      (res) => {
+        let d = '';
+        res.on('data', (c) => (d += c));
+        res.on('end', () => {
+          try {
+            const r = JSON.parse(d);
+            if (r.behavior === 'allow') resolve(JSON.stringify({ behavior: 'allow', updatedInput: a.input || {} }));
+            else resolve(deny(r.message || 'The person using Hive said no. Do not try this again; find another way or explain what you need.'));
+          } catch {
+            resolve(deny('Could not reach the Hive app to ask for approval.'));
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve(deny('Could not reach the Hive app to ask for approval.')));
+    req.end(body);
+  });
+}
+
 export function startMcpServer() {
   process.env.HIVE_QUIET = '1';
   const store = new Store();
@@ -102,10 +140,10 @@ export function startMcpServer() {
       }
       if (method === 'ping') return send({ id, result: {} });
       if (method === 'tools/list') {
-        return send({ id, result: { tools: TOOLS.map(({ run, ...t }) => t) } });
+        return send({ id, result: { tools: [...TOOLS, ...(me() === 'claude' ? [APPROVE] : [])].map(({ run, ...t }) => t) } });
       }
       if (method === 'tools/call') {
-        const tool = TOOLS.find((t) => t.name === params.name);
+        const tool = [...TOOLS, APPROVE].find((t) => t.name === params.name);
         if (!tool) return send({ id, error: { code: -32602, message: `Unknown tool ${params.name}` } });
         try {
           const out = await tool.run(store, params.arguments || {});

@@ -41,6 +41,16 @@ Don't have a subscription? Each card also has **"Use an API key instead"** (bill
 - **Watching it work:** while a task runs, its card on the Board shows what the AI is doing right now ("Reading index.html", "Running: npm test", "Editing app.js") and a timer. Click the card, or the green "working" chip at the top, for the full step-by-step feed with a **Stop** button. The **Activity** tab shows the same feed for everything that's running, plus a history of every run and the tokens it used.
 - **Settings:** the order AIs are tried in, daily token budgets, and whether reviews are on.
 
+### Permissions: when an AI needs your OK
+
+The AIs work in the background, so they can't show you a terminal prompt. Instead, Hive asks you itself:
+
+- **Ask me first** (default): the AIs can create and edit files in the project folder. When Claude wants to run a command, search the web or open a web page, a **pop-up** appears in Hive with **Allow**, **Always allow** and **Don't allow** buttons. It plays a short chime and changes the tab title to "(1) Needs your OK". Click "Turn on desktop alerts" once to also get a system notification when Hive isn't on screen. If nobody answers within 15 minutes, the request is refused and the AI tells you what it needed.
+- Codex works inside its own safety sandbox (with internet), and Gemini can't pause to ask, so both act on their own.
+- **Allow everything** (Settings → Permissions): no questions at all. Use it only on a project you've backed up.
+
+Things you chose "Always allow" for are listed in Settings → Permissions, where you can remove them.
+
 ### Where the results are saved
 
 Everything the AIs make or change is saved **directly in your project folder on your computer**, the same as when you use the Claude or Codex terminal. Nothing is kept in the cloud by Hive.

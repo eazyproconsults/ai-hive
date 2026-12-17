@@ -217,6 +217,7 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
       hiveDir: store.dir,
       timeoutMinutes: cfg.timeoutMinutes,
       session,
+      permissions: { mode: cfg.permissions || 'ask', allow: cfg.allowTools || [] },
       onData: (chunk, stream) => onEvent?.({ type: 'output', agent, chunk, stream }),
       onActivity: (line) => {
         if (steps.length < 150) steps.push({ ...line, at: now() });

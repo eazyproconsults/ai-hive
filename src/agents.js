@@ -217,9 +217,40 @@ export function sessionArgs(name, args, session) {
   return out;
 }
 
-export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session } = {}) {
+/**
+ * What an AI may do without asking.
+ * mode 'ask': file edits in the project are fine; anything else (commands, web) is sent to you in the Hive app
+ *   for Claude; Codex works in its sandbox (with internet); Gemini cannot ask, so it runs in its auto-approve mode.
+ * mode 'all': nothing is asked.
+ * allow: rules you chose "Always allow" for, e.g. "WebSearch" or "Bash(python scout.py)".
+ */
+export function permissionArgs(name, args, { mode = 'ask', allow = [], canAsk = false } = {}) {
+  const out = [...args];
+  if (name === 'claude') {
+    const i = out.indexOf('--permission-mode');
+    if (i >= 0) out.splice(i, 2);
+    if (mode === 'all') out.push('--permission-mode', 'bypassPermissions');
+    else {
+      out.push('--permission-mode', 'acceptEdits');
+      if (canAsk) out.push('--permission-prompt-tool', 'mcp__hive__hive_approve');
+      const a = out.indexOf('--allowedTools');
+      if (allow.length) a >= 0 ? out.splice(a + 1, 0, ...allow) : out.push('--allowedTools', ...allow);
+    }
+  } else if (name === 'codex') {
+    const i = out.indexOf('--full-auto');
+    if (mode === 'all') {
+      if (i >= 0) out.splice(i, 1, '--dangerously-bypass-approvals-and-sandbox');
+    } else if (i >= 0 && !out.some((x) => String(x).startsWith('sandbox_workspace_write.network_access'))) {
+      out.splice(i + 1, 0, '-c', 'sandbox_workspace_write.network_access=true');
+    }
+  }
+  return out;
+}
+
+export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
   const mcpConfig = path.join(hiveDir, 'mcp.json');
-  const args = fill(sessionArgs(name, upgradeArgs(name, agentCfg.args || []), session), {
+  const perm = { canAsk: !!process.env.HIVE_SERVER, ...(permissions || {}) };
+  const args = fill(sessionArgs(name, permissionArgs(name, upgradeArgs(name, agentCfg.args || []), perm), session), {
     mcpConfig,
     hiveBin: HIVE_BIN,
     hiveDir,
