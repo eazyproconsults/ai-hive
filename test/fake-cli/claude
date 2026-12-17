@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// Fake `claude` that mimics the real sign-in flow (link + optional pasted code).
+const fs = require('fs'), path = require('path');
+const flag = path.join(process.env.HIVE_HOME, 'fake-claude-auth');
+const a = process.argv.slice(2).join(' ');
+if (a === '--version') return console.log('9.9.9 (Fake Claude)');
+if (a.startsWith('auth status')) return console.log(JSON.stringify({ loggedIn: fs.existsSync(flag), authMethod: 'claude.ai', email: fs.existsSync(flag) ? 'me@example.com' : undefined }));
+if (a === 'auth logout') { fs.rmSync(flag, { force: true }); return console.log('Logged out'); }
+if (a === 'auth login') {
+  process.stdout.write("Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\x1b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\x07\x1b[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > ");
+  process.stdin.once('data', (d) => {
+    if (String(d).trim() === 'GOODCODE') { fs.writeFileSync(flag, '1'); console.log('\nLogin successful.'); process.exit(0); }
+    console.log('\nInvalid code'); process.exit(1);
+  });
+  return;
+}
+process.exit(2);

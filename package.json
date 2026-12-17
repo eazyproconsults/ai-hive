@@ -1,10 +1,16 @@
 {
   "name": "ai-hive",
-  "version": "0.1.0",
-  "description": "Run Claude, Codex and Gemini as one team: shared memory and tasks, automatic failover on limits, cross-review.",
+  "version": "0.2.0",
+  "description": "Claude, Codex and Gemini as one team: sign in once in a web app, shared memory and tasks, automatic failover on limits, cross-review.",
   "type": "module",
   "bin": { "hive": "bin/hive.js" },
-  "scripts": { "test": "node test/run-tests.js" },
+  "scripts": {
+    "start": "node bin/hive.js",
+    "test": "node test/run-tests.js"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
+  },
   "engines": { "node": ">=18" },
   "license": "MIT"
 }

@@ -1,6 +1,7 @@
 // End-to-end tests using mock CLIs that print the real claude/codex/gemini output formats.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,9 +23,13 @@ async function test(name, fn) {
   }
 }
 
+const homes = new Map();
+const envFor = (dir) => ({ ...process.env, HIVE_DIR: '', HIVE_HOME: homes.get(dir), HIVE_NO_OPEN: '1' });
+
 function project(behaviours) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-test-'));
-  const r = spawnSync('node', [HIVE, 'init'], { cwd: dir, encoding: 'utf8' });
+  homes.set(dir, path.join(dir, '.app-home'));
+  const r = spawnSync('node', [HIVE, 'init'], { cwd: dir, encoding: 'utf8', env: envFor(dir) });
   assert.equal(r.status, 0, r.stderr);
   const cfgPath = path.join(dir, '.hive', 'config.json');
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
@@ -36,9 +41,11 @@ function project(behaviours) {
   return dir;
 }
 
-const hive = (dir, ...args) => spawnSync('node', [HIVE, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, HIVE_DIR: '' } });
-const json = (dir, f) => JSON.parse(fs.readFileSync(path.join(dir, '.hive', f), 'utf8'));
+const hive = (dir, ...args) => spawnSync('node', [HIVE, ...args], { cwd: dir, encoding: 'utf8', env: envFor(dir) });
+const json = (dir, f) => JSON.parse(fs.readFileSync(f === 'usage.json' ? path.join(homes.get(dir), f) : path.join(dir, '.hive', f), 'utf8'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 delete process.env.HIVE_DIR;
+process.env.HIVE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-unit-home-'));
 
 const { parseOutput, parseResetTime, classifyFailure } = await import('../src/agents.js');
 const { parseHandoff, parseVerdict } = await import('../src/orchestrator.js');
@@ -111,7 +118,7 @@ await test('agent that needs login is skipped and flagged; next run skips it imm
   const id = hive(dir, 'add', 'Task').stdout.match(/(t_\w+)/)[1];
   assert.match(hive(dir, 'run', id, '--no-review').stdout, /Result: done/);
   assert.equal(json(dir, 'usage.json').claude.needsLogin, true);
-  assert.match(hive(dir, 'status').stdout, /claude .*needs login/);
+  assert.match(hive(dir, "status").stdout, /claude .*not signed in/);
   hive(dir, 'reset-limits');
   assert.equal(json(dir, 'usage.json').claude.needsLogin, false);
 });
@@ -140,7 +147,7 @@ await test('all AIs out → task blocked with reasons', () => {
 
 await test('MCP server: tools list, remember, task add/get, ask another agent', async () => {
   const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
-  const child = spawn('node', [HIVE, 'mcp'], { cwd: dir, env: { ...process.env, HIVE_DIR: path.join(dir, '.hive'), HIVE_AGENT: 'claude' } });
+  const child = spawn('node', [HIVE, 'mcp'], { cwd: dir, env: { ...envFor(dir), HIVE_DIR: path.join(dir, '.hive'), HIVE_AGENT: 'claude' } });
   let buf = '';
   const waiters = {};
   child.stdout.on('data', (d) => {
@@ -176,25 +183,131 @@ await test('MCP server: tools list, remember, task add/get, ask another agent', 
   child.kill();
 });
 
-await test('dashboard serves state and blocks cross-site writes', async () => {
-  const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
-  const port = 43210 + Math.floor(Math.random() * 500);
-  const child = spawn('node', [HIVE, 'ui', '--port', String(port)], { cwd: dir, env: { ...process.env, HIVE_DIR: '' } });
+async function startApp(dir, extraEnv = {}) {
+  const port = 43000 + Math.floor(Math.random() * 2000);
+  const child = spawn('node', [HIVE, 'app', '--port', String(port)], { cwd: dir, env: { ...envFor(dir), ...extraEnv } });
   await new Promise((r) => child.stdout.once('data', r));
   const base = `http://127.0.0.1:${port}`;
-  assert.equal((await fetch(`${base}/api/tasks`, { method: 'POST', body: '{"title":"x"}' })).status, 403);
-  const t = await (await fetch(`${base}/api/tasks`, { method: 'POST', headers: { 'x-hive': '1' }, body: '{"title":"From UI"}' })).json();
-  await fetch(`${base}/api/tasks/${t.id}/run`, { method: 'POST', headers: { 'x-hive': '1' }, body: '{"review":true}' });
-  let state;
-  for (let i = 0; i < 50; i++) {
-    state = await (await fetch(`${base}/api/state`)).json();
-    if (state.jobs[0]?.status !== 'running') break;
-    await new Promise((r) => setTimeout(r, 200));
+  const call = async (method, url, data, headers = { 'x-hive': '1' }) => {
+    const r = await fetch(base + url, { method, headers, body: data ? JSON.stringify(data) : undefined });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  return { child, base, call };
+}
+
+await test('web app: projects, tasks run with review, security checks', async () => {
+  const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
+  const { child, base, call } = await startApp(dir);
+  try {
+    assert.equal((await call('POST', '/api/tasks', { title: 'x' }, {})).status, 403, 'writes need the app header');
+    const evil = await new Promise((resolve) => {
+      const u = new URL(base);
+      http.get({ host: u.hostname, port: u.port, path: '/api/state', headers: { host: 'evil.example' } }, (r) => resolve(r.statusCode)).on('error', () => resolve(0));
+    });
+    assert.equal(evil, 403, 'other hosts rejected (DNS rebinding)');
+    const projects = (await call('GET', '/api/projects')).body;
+    assert.equal(projects.projects.length, 1);
+    const t = (await call('POST', '/api/tasks', { title: 'From the app', run: true })).body;
+    let state;
+    for (let i = 0; i < 60; i++) {
+      state = (await call('GET', '/api/state')).body;
+      if (state.jobs[0]?.status !== 'running') break;
+      await sleep(200);
+    }
+    assert.equal(state.jobs[0].result.status, 'done');
+    assert.equal(state.tasks.find((x) => x.id === t.id).reviews[0].verdict, 'APPROVE');
+    // create a second project in a new folder and switch to it
+    const p2 = (await call('POST', '/api/projects', { name: 'Second One', path: path.join(dir, 'second') })).body;
+    assert.ok(fs.existsSync(path.join(dir, 'second', '.hive', 'config.json')));
+    const s2 = (await call('GET', '/api/state', null, { 'x-project': p2.id })).body;
+    assert.equal(s2.tasks.length, 0);
+    const browse = (await call('GET', '/api/fs?path=' + encodeURIComponent(dir))).body;
+    assert.ok(browse.dirs.some((d) => d.name === 'second' && d.path === path.join(dir, 'second')));
+    await call('POST', '/api/settings', { order: ['gemini', 'claude', 'codex'], budgets: { gemini: 5000 } }, { 'x-hive': '1', 'x-project': projects.projects[0].id });
+    const cfg = json(dir, 'config.json');
+    assert.deepEqual([cfg.order[0], cfg.agents.gemini.dailyTokenBudget], ['gemini', 5000]);
+    assert.match(await (await fetch(base)).text(), /<title>Hive<\/title>/);
+  } finally {
+    child.kill();
   }
-  assert.equal(state.jobs[0].result.status, 'done');
-  assert.equal(state.tasks[0].status, 'done');
-  assert.match((await (await fetch(base)).text()), /<title>Hive<\/title>/);
-  child.kill();
+});
+
+await test('web app: sign in to Claude (code), Codex (auto) and Gemini (code), API key, sign out', async () => {
+  const dir = project({});
+  const fakeHome = path.join(dir, 'fake-user-home');
+  fs.mkdirSync(fakeHome);
+  const FAKE = path.join(ROOT, 'test', 'fake-cli');
+  const { child, call } = await startApp(dir, { PATH: `${FAKE}${path.delimiter}${process.env.PATH}`, HOME: fakeHome, USERPROFILE: fakeHome });
+  const waitFor = async (id, pred, label) => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await call('GET', `/api/sessions/${id}`)).body;
+      if (pred(s)) return s;
+      await sleep(250);
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  };
+  try {
+    let accts = (await call('GET', '/api/accounts')).body;
+    assert.deepEqual(accts.map((a) => [a.name, a.installed, a.signedIn]), [['claude', true, false], ['codex', true, false], ['gemini', true, false]]);
+
+    // Claude: link + paste code
+    let s = (await call('POST', '/api/accounts/claude/login')).body;
+    s = await waitFor(s.id, (x) => x.urls.length && x.needsCode, 'claude link');
+    assert.equal(s.urls[0], 'https://claude.ai/oauth/authorize?code=true&state=abc');
+    await call('POST', `/api/sessions/${s.id}/input`, { text: 'GOODCODE' });
+    s = await waitFor(s.id, (x) => x.status !== 'running', 'claude done');
+    assert.equal(s.status, 'success', s.output);
+    assert.match(s.message, /me@example.com/);
+
+    // Codex: finishes by itself after the browser callback; localhost link is hidden
+    s = (await call('POST', '/api/accounts/codex/login')).body;
+    s = await waitFor(s.id, (x) => x.urls.length, 'codex link');
+    assert.ok(s.urls.every((u) => u.startsWith('https://auth.openai.com/')), JSON.stringify(s.urls));
+    s = await waitFor(s.id, (x) => x.status !== 'running', 'codex done');
+    assert.equal(s.status, 'success', s.output);
+
+    // Gemini: link + authorization code; the interactive process is stopped after success
+    s = (await call('POST', '/api/accounts/gemini/login')).body;
+    s = await waitFor(s.id, (x) => x.urls.length && x.needsCode, 'gemini link');
+    assert.match(s.urls[0], /^https:\/\/accounts\.google\.com\//);
+    await call('POST', `/api/sessions/${s.id}/input`, { text: '4/GOOGLECODE' });
+    s = await waitFor(s.id, (x) => x.status !== 'running', 'gemini done');
+    assert.equal(s.status, 'success', s.output);
+    const gset = JSON.parse(fs.readFileSync(path.join(fakeHome, '.gemini', 'settings.json'), 'utf8'));
+    assert.equal(gset.security.auth.selectedType, 'oauth-personal');
+    await sleep(500);
+    const pid = Number(fs.readFileSync(path.join(homes.get(dir), 'fake-gemini-pid'), 'utf8'));
+    const state = (() => { try { return fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/State:\s+(\w)/)[1]; } catch { return 'gone'; } })();
+    assert.ok(['gone', 'Z', 'X'].includes(state), 'gemini sign-in process should be stopped (Z = stopped, waiting to be cleaned up), got ' + state);
+
+    accts = (await call('GET', '/api/accounts')).body;
+    assert.deepEqual(accts.map((a) => a.signedIn), [true, true, true]);
+    assert.equal(accts[2].detail, 'Signed in as me@gmail.com');
+
+    // wrong code → failure is reported, not a hang
+    await call('POST', '/api/accounts/claude/logout');
+    s = (await call('POST', '/api/accounts/claude/login')).body;
+    s = await waitFor(s.id, (x) => x.needsCode, 'claude prompt');
+    await call('POST', `/api/sessions/${s.id}/input`, { text: 'WRONG' });
+    s = await waitFor(s.id, (x) => x.status !== 'running', 'claude fail');
+    assert.equal(s.status, 'failed');
+
+    // API keys
+    const k = (await call('POST', '/api/accounts/claude/apikey', { key: 'sk-ant-test-1234' })).body;
+    assert.deepEqual([k.signedIn, k.method, k.detail], [true, 'API key', 'API key …1234']);
+    const secrets = path.join(homes.get(dir), 'secrets.json');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(secrets).mode & 0o777, 0o600);
+    assert.equal((await call('POST', '/api/accounts/codex/apikey', { key: 'bad' })).status, 500);
+
+    // sign out
+    await call('POST', '/api/accounts/gemini/logout');
+    accts = (await call('GET', '/api/accounts')).body;
+    assert.equal(accts[2].signedIn, false);
+    // router learned that gemini needs a login
+    assert.equal(json(dir, 'usage.json').gemini.needsLogin, true);
+  } finally {
+    child.kill();
+  }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

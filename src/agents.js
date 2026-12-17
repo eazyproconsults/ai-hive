@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOOLS_DIR, secretEnv } from './home.js';
 
 export const HIVE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hive.js');
 
@@ -57,10 +58,20 @@ const LIMIT_RE =
 const AUTH_RE =
   /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login/i;
 
-export function isInstalled(cmd) {
+// Find a CLI: first on your PATH, then in the copy Hive installed for you (~/.ai-hive/tools).
+const resolved = new Map();
+export function resolveCommand(cmd) {
+  if (path.isAbsolute(cmd)) return fs.existsSync(cmd) ? cmd : null;
+  const local = path.join(TOOLS_DIR, 'node_modules', '.bin', process.platform === 'win32' ? `${cmd}.cmd` : cmd);
+  if (fs.existsSync(local)) return local;
+  if (resolved.has(cmd) && Date.now() - resolved.get(cmd).at < 30000) return resolved.get(cmd).value;
   const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { encoding: 'utf8' });
-  return r.status === 0;
+  const value = r.status === 0 ? cmd : null;
+  resolved.set(cmd, { value, at: Date.now() });
+  return value;
 }
+
+export const isInstalled = (cmd) => !!resolveCommand(cmd);
 
 function fill(args, vars) {
   return args.map((a) => a.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
@@ -176,6 +187,7 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
   });
   const env = {
     ...process.env,
+    ...secretEnv(name),
     ...(agentCfg.env || {}),
     HIVE_DIR: hiveDir,
     HIVE_AGENT: name,
@@ -186,7 +198,7 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(agentCfg.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+      child = spawn(resolveCommand(agentCfg.command) || agentCfg.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
     } catch (e) {
       return resolve({ ok: false, kind: 'missing', text: '', tokens: 0, raw: '', stderr: String(e), durationMs: 0 });
     }

@@ -14,8 +14,8 @@ export function agentStatus(store, name) {
   if (!a.enabled) return { name, available: false, reason: 'disabled' };
   const u = store.usage()[name] || { tokens: 0, calls: 0 };
   const base = { name, tokensToday: u.tokens || 0, callsToday: u.calls || 0, budget: a.dailyTokenBudget || null };
-  if (!isInstalled(a.command)) return { ...base, available: false, reason: `"${a.command}" CLI not installed` };
-  if (u.needsLogin) return { ...base, available: false, reason: `needs login: ${a.loginCommand || a.command + ' login'}` };
+  if (!isInstalled(a.command)) return { ...base, available: false, reason: 'not installed (install it on the Accounts page)' };
+  if (u.needsLogin) return { ...base, available: false, reason: 'not signed in (sign in on the Accounts page)' };
   if (u.cooldownUntil && new Date(u.cooldownUntil) > new Date())
     return { ...base, available: false, reason: `limit hit, cooling down until ${new Date(u.cooldownUntil).toLocaleString()}` };
   if (a.dailyTokenBudget && u.tokens >= a.dailyTokenBudget)
@@ -196,7 +196,7 @@ function absorbHandoff(store, task, agent, text, event) {
   for (const m of h.memory) store.remember(m, agent, [task.id]);
   store.updateTask(
     task.id,
-    { handoff: h.block || text.slice(-1500), assignee: agent },
+    { handoff: (h.block || text.slice(-1500)).replace(/^\s*[-*]\s*<[^>]*>\s*$/gm, '').trim(), assignee: agent },
     { by: agent, event, summary: [h.summary, h.next && `Next: ${h.next}`].filter(Boolean).join(' ') }
   );
   return h;

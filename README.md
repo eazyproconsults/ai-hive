@@ -1,111 +1,83 @@
 # Hive: Claude, Codex and Gemini as one team
 
-Hive connects the three AI coding CLIs you already pay for. They share **one memory and one task board**, they **take over from each other** when one hits its usage limit or token budget, and they **review each other's work**.
+Hive is an app on your own computer that connects your **Claude**, **ChatGPT (Codex)** and **Google (Gemini)** accounts so they work as one team:
 
-```
-          ┌──────────── you: hive CLI or web dashboard ────────────┐
-          │                                                        │
-          ▼                                                        ▼
-   ┌─────────────┐   picks an available AI, hands over on limits   ┌──────────────┐
-   │ orchestrator│ ─────────────────────────────────────────────▶ │ claude / codex│
-   └─────────────┘ ◀──── HANDOFF block (what's done, what's next) │   / gemini    │
-          │                                                        └──────┬───────┘
-          ▼                                                               │ MCP tools
-   .hive/  tasks.json · memory.json · usage.json · runs/   ◀─────────────┘ (memory, tasks,
-           (the single shared brain: plain JSON in your project)             ask a teammate)
-```
+- **Sign in once, in the browser.** Click "Sign in" on each card. No terminal and no API keys: your existing subscriptions are used.
+- **One shared memory and task board.** Every AI sees the same tasks, notes and project files, so any of them can pick up where another stopped.
+- **Automatic switching.** When one AI hits its usage limit or your daily budget for it, the next one takes over with a handoff note.
+- **They check each other.** After one AI finishes a task, a different one reviews it and asks for fixes if needed.
+
+## Get started (no terminal needed)
+
+1. **Install Node.js** (free) from <https://nodejs.org>: choose the **LTS** version.
+2. **Download Hive:** on the GitHub page click **Code → Download ZIP**, then unzip it anywhere (for example in Documents).
+3. **Start Hive** by double-clicking in the unzipped folder:
+   - Windows: **`Start Hive.bat`**
+   - Mac: **`Start Hive.command`** (the first time, right-click it → **Open** → **Open**)
+   - Linux: `start-hive.sh`
+
+   Your browser opens at **http://localhost:4321**. Keep the small black window open while you use Hive. Closing it stops Hive.
+4. On the **Accounts** page, for each AI:
+   - **Install** if it says "Not installed" (one click, no admin rights needed).
+   - **Sign in.** Click "Open sign-in page", log in, approve. For Gemini (and sometimes Claude), copy the code the page shows and paste it into the card. The card turns green when you're in.
+5. Click **+ Project** to create a project (a new folder, or an existing one with your code), then **+ New task**.
+
+### What each sign-in needs
+
+| | Account | How it works |
+|---|---|---|
+| **Claude** | Claude Pro or Max | Opens claude.ai. Approve, and it finishes by itself. If the page shows a code, paste it into the card. |
+| **Codex** | ChatGPT Plus, Pro, Team or Enterprise | Opens chatgpt.com sign-in. Approve, and it finishes by itself. |
+| **Gemini** | Any Google account (free tier included) | Opens Google sign-in. After approving, Google shows a code: paste it into the card. |
+
+Don't have a subscription? Each card also has **"Use an API key instead"** (billed per use by that company).
+
+## Using Hive
+
+- **Board:** tasks in To do → Working → In review → Done columns. Click a task to start it, see who did what, read the handoff notes and reviews, or pick which AI starts.
+- **Ask the team:** quick questions from the Board. Whichever AI has quota left answers.
+- **Memory:** facts every AI gets on every run ("We use Tailwind", "Never touch /legacy"). The AIs add to it themselves too.
+- **Activity:** live output from the AI that's working, and a history of every run with tokens used.
+- **Settings:** the order AIs are tried in, daily token budgets, and whether reviews are on.
+
+The AIs edit files in the project folder directly, because nobody is there to click "allow" during an automated run. Keep your code in git (or a backup) so you can review and undo changes.
 
 ## How it works
 
-| You asked for | How Hive does it |
-|---|---|
-| Log in to all three | Each AI runs through its **official CLI**, so it uses your existing subscription login (`claude`, `codex login`, `gemini`). No API keys. |
-| Shared memory and tasks | `.hive/` in your project holds the tasks, memory, and each task's history and handoffs. Every prompt includes the memory, and every AI gets MCP tools to read and write it while it works. |
-| Pick up where the other stopped | Every AI ends with a `## HANDOFF` block (status, summary, next steps, facts to remember). The next AI receives the task history, the latest handoff, and the partial output if the previous one was cut off. All of them work in the same folder, so the files themselves carry over too. |
-| Switch on token use and limits | Hive tracks tokens per AI per day from each CLI's own usage report. When an AI reaches its `dailyTokenBudget`, or its output says it hit a usage limit, Hive puts it on cooldown (using the reset time from the error message when there is one) and moves to the next AI. An AI that isn't logged in is flagged and skipped. |
-| Correct each other's work | After an AI finishes, a **different** AI reviews the actual changes and returns `APPROVE` or `CHANGES_REQUESTED` with specifics. The worker fixes them and the reviewer checks again, for up to `maxRounds` rounds. |
-| Call on each other | The `hive_ask_agent` MCP tool lets any AI ask another one a question mid-task. Nesting stops at depth 3. |
+```
+ Browser (Hive app) ──▶ Hive server on your computer (127.0.0.1 only)
+                          │  picks an available AI, hands over on limits, runs reviews
+                          ▼
+             claude / codex / gemini  (their official CLIs, using your sign-ins)
+                          │  shared MCP tools: memory, tasks, ask a teammate
+                          ▼
+   your-project/.hive/   tasks.json · memory.json · runs/     ← shared brain per project
+   ~/.ai-hive/           projects, usage & limits, installed tools, API keys (if any)
+```
 
-## Setup
+- **Sign-in** runs each tool's own login (`claude auth login`, `codex login`, Gemini's Google sign-in) in the background. Hive shows you its link and passes your code to it. Your credentials are stored by those tools exactly as if you'd used them yourself. Hive never sees your password.
+- **Handoffs:** every AI ends its turn with a `HANDOFF` note (status, summary, next steps, facts to remember). The next AI gets that note, the task history, and any partial output if the previous one was cut off.
+- **Limits:** Hive counts each AI's tokens per day from its own usage reports. When an AI reports a usage limit, Hive pauses it until the reset time it gives (or 60 minutes) and moves on.
+- **MCP tools** every AI gets: `hive_memory_search`, `hive_remember`, `hive_task_list`, `hive_task_get`, `hive_task_add`, `hive_task_note`, `hive_agents`, `hive_ask_agent`.
+
+## For terminal users
 
 ```bash
-# 1. The three CLIs (skip any you don't use):
-npm install -g @anthropic-ai/claude-code @openai/codex @google/gemini-cli
-
-# 2. Log in to each one once (uses your subscriptions):
-claude          # then type /login
-codex login
-gemini          # choose "Login with Google"
-
-# 3. Install Hive (from this folder):
-npm link        # makes the `hive` command available
-
-# 4. In the project you want the team to work on:
-cd ~/my-project
-hive init       # creates .hive/ and wires the MCP server for all three
-hive login      # shows installed / logged in / ready for each AI
-hive connect    # optional: adds the shared memory to your normal interactive claude/codex/gemini chats too
+npm install            # optional: only needed on Windows, for sign-in
+npm link               # adds the `hive` command
+hive                   # open the app
+hive init              # make the current folder a project
+hive add "Fix the login bug" && hive next
+hive status | tasks | show <id> | ask "..." | remember "..." | memory
 ```
 
-## Use it
+Advanced settings (command-line flags per AI, timeouts) are in `your-project/.hive/config.json`.
 
-```bash
-hive ui                                   # dashboard at http://localhost:4321
-
-hive add "Add input validation to the signup form" --desc "Email + password rules, show errors inline"
-hive run t_ab12cd                         # best available AI builds it, another reviews
-hive run t_ab12cd --agent codex           # choose who starts
-hive next                                 # run the next todo task
-hive show t_ab12cd                        # full history: who did what, handoffs, reviews
-
-hive ask "Is our auth flow vulnerable to CSRF?"    # any AI with quota answers
-hive remember "We use pnpm, never npm"            # every AI sees this from now on
-hive memory auth                                  # search memory
-hive status                                       # tokens today, cooldowns, who's free
-hive reset-limits                                 # after logging back in or a reset
-```
-
-## Configuration (`.hive/config.json`)
-
-```jsonc
-{
-  "order": ["claude", "codex", "gemini"],   // who gets work first
-  "strategy": "order",                      // or "most-budget-left" to spread usage
-  "review": { "enabled": true, "maxRounds": 2 },
-  "cooldownMinutes": 60,                    // used when a limit message has no reset time
-  "timeoutMinutes": 30,
-  "agents": {
-    "claude": {
-      "command": "claude",
-      "args": ["-p", "--output-format", "json", "--permission-mode", "acceptEdits",
-               "--mcp-config", "{mcpConfig}", "--allowedTools", "mcp__hive"],
-      "dailyTokenBudget": 3000000,
-      "enabled": true
-    }
-    // codex, gemini …
-  }
-}
-```
-
-The prompt is always sent on **stdin**. If a CLI changes its flags in a future version, edit `args` here; no code change is needed. To pin a model, add it to `args` (for example `"--model", "opus"`).
-
-### Permissions
-By default, the AIs may edit files in your project without asking (`acceptEdits` for Claude, `--full-auto` for Codex, `--yolo` for Gemini), because nobody is there to click "allow" during an automated run. Use Hive on a git-tracked project so you can review and revert. For a stricter setup, change those flags in `config.json`.
-
-## MCP tools every AI gets
-
-`hive_memory_search`, `hive_remember`, `hive_task_list`, `hive_task_get`, `hive_task_add`, `hive_task_note`, `hive_agents`, `hive_ask_agent`
-
-## Tests
+## Development
 
 ```bash
 npm test
 ```
-Stand-in CLIs print the real Claude, Codex and Gemini output formats. They cover: Claude hits a limit, Codex takes over, Gemini asks for a fix, Codex fixes it, Gemini approves. Also: skipping an AI that isn't logged in, budget-based switching, every AI out, the MCP server, and the dashboard.
+The tests use stand-in CLIs that reproduce the real Claude, Codex and Gemini output formats and sign-in flows. They cover failover, reviews, budgets, the MCP server, the web app, and sign-in by link plus pasted code for all three.
 
-## Notes and limits
-
-- Hive runs one task at a time per command. To work in parallel, run several `hive run` commands on different tasks. The `.hive` files are lock-protected.
-- Token counts come from each CLI's JSON output. When a CLI doesn't report usage, Hive estimates (characters ÷ 4).
-- Subscription limits aren't published in tokens, so `dailyTokenBudget` is your own soft cap. Hard limits are caught from the error messages themselves.
-- Zero dependencies; needs Node 18+.
+Needs Node 18+. The only dependency is `node-pty`, optional and used on Windows for sign-in. It ships ready-built.

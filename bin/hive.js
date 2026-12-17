@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store, hiveDir } from '../src/store.js';
-import { defaultConfig, writeMcpConfig, HIVE_BIN, isInstalled } from '../src/agents.js';
+import { HIVE_BIN, isInstalled } from '../src/agents.js';
+import { initProject } from '../src/project.js';
+import { registerProject } from '../src/home.js';
 import { runTask, ask, agentStatus } from '../src/orchestrator.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -24,6 +26,8 @@ function flags(args) {
 
 const HELP = `hive — Claude, Codex and Gemini as one team
 
+  hive                              open the Hive app in your browser (easiest way)
+
   hive init                         set up .hive/ (shared memory + tasks) in this project
   hive login                        check which AIs are installed/logged in, and how to log in
   hive connect                      register the shared-memory MCP server in all 3 CLIs (for interactive use too)
@@ -41,7 +45,7 @@ const HELP = `hive — Claude, Codex and Gemini as one team
   hive forget <memory-id>
 
   hive reset-limits [agent]         clear cooldown / login flags
-  hive ui [--port 4321]             web dashboard
+  hive app [--port 4321] [--no-open]  same as plain "hive"
   hive mcp                          (internal) run the MCP server on stdio`;
 
 function store() {
@@ -65,23 +69,8 @@ async function main() {
   const f = flags(rest);
   switch (cmd) {
     case 'init': {
-      const dir = path.join(process.cwd(), '.hive');
-      fs.mkdirSync(dir, { recursive: true });
-      const cfgPath = path.join(dir, 'config.json');
-      if (!fs.existsSync(cfgPath)) fs.writeFileSync(cfgPath, JSON.stringify(defaultConfig(), null, 2));
-      writeMcpConfig(dir);
-      // Gemini reads project MCP servers from .gemini/settings.json
-      const gdir = path.join(process.cwd(), '.gemini');
-      const gset = path.join(gdir, 'settings.json');
-      fs.mkdirSync(gdir, { recursive: true });
-      let g = {};
-      try { g = JSON.parse(fs.readFileSync(gset, 'utf8')); } catch {}
-      g.mcpServers = { ...(g.mcpServers || {}), hive: { command: 'node', args: [HIVE_BIN, 'mcp'], env: { HIVE_DIR: dir }, trust: true } };
-      fs.writeFileSync(gset, JSON.stringify(g, null, 2));
-      const gi = path.join(process.cwd(), '.gitignore');
-      const ignore = fs.existsSync(gi) ? fs.readFileSync(gi, 'utf8') : '';
-      if (!ignore.includes('.hive/runs')) fs.appendFileSync(gi, `${ignore && !ignore.endsWith('\n') ? '\n' : ''}.hive/runs/\n.hive/usage.json\n.hive/.lock\n`);
-      console.log(`Hive ready in ${dir}\nNext: "hive login" to check your AIs, then "hive add" a task.`);
+      const p = initProject(process.cwd(), f._[0]);
+      console.log(`Hive ready in ${path.join(p.path, '.hive')}\nNext: run "hive" to open the app and sign in to your AIs.`);
       break;
     }
     case 'login': {
@@ -175,9 +164,13 @@ async function main() {
       console.log('Cleared.');
       break;
     }
+    case undefined:
+    case 'app':
     case 'ui': {
-      const { startUi } = await import('../src/ui.js');
-      startUi(store(), Number(f.port) || 4321);
+      // opened from inside a project folder? make it the current project
+      if (new Store().exists()) registerProject(path.dirname(hiveDir()));
+      const { startServer } = await import('../src/server.js');
+      startServer({ port: Number(f.port) || 4321, open: !f['no-open'] });
       break;
     }
     case 'mcp': {
@@ -185,6 +178,9 @@ async function main() {
       startMcpServer();
       break;
     }
+    case 'help':
+    case '--help':
+    case '-h':
     default:
       console.log(HELP);
   }

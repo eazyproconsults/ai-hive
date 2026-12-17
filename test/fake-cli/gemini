@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// Fake `gemini`: interactive first start asks for an authorization code, then stays running (like the real TUI).
+const fs = require('fs'), path = require('path'), os = require('os');
+const dir = path.join(os.homedir(), '.gemini');
+if (process.argv[2] === '--version') return console.log('0.0.0-fake');
+console.log('Please visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&state=xyz\n');
+process.stdout.write('Enter the authorization code: ');
+process.stdin.on('data', (d) => {
+  if (String(d).trim() === '4/GOOGLECODE') {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'oauth_creds.json'), '{}');
+    fs.writeFileSync(path.join(dir, 'google_accounts.json'), JSON.stringify({ active: 'me@gmail.com' }));
+    console.log('\nAuthenticated. Type your message…');
+    fs.writeFileSync(path.join(process.env.HIVE_HOME, 'fake-gemini-pid'), String(process.pid));
+    setInterval(() => {}, 1000); // stays open like the real interactive UI
+  }
+});

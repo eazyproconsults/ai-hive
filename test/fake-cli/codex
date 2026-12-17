@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+// Fake `codex`: browser sign-in completes on its own (local callback), like the real one.
+const fs = require('fs'), path = require('path');
+const flag = path.join(process.env.HIVE_HOME, 'fake-codex-auth');
+const a = process.argv.slice(2).join(' ');
+if (a === '--version') return console.log('codex-cli 0.0.0-fake');
+if (a === 'login status') { if (fs.existsSync(flag)) { console.log('Logged in using ' + fs.readFileSync(flag, 'utf8')); process.exit(0); } console.log('Not logged in'); process.exit(1); }
+if (a === 'logout') { fs.rmSync(flag, { force: true }); return console.log('Successfully logged out'); }
+if (a === 'login --with-api-key') { let k = ''; process.stdin.on('data', (d) => (k += d)); process.stdin.on('end', () => { if (!k.trim().startsWith('sk-')) { console.error('invalid key'); process.exit(1); } fs.writeFileSync(flag, 'an API key'); console.log('Successfully logged in'); }); return; }
+if (a === 'login') {
+  console.log('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.openai.com/oauth/authorize?response_type=code&client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback\n');
+  setTimeout(() => { fs.writeFileSync(flag, 'ChatGPT'); console.log('Successfully logged in'); process.exit(0); }, 2500);
+  return;
+}
+process.exit(2);

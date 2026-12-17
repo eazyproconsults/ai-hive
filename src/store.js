@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { HIVE_HOME } from './home.js';
 
 export function hiveDir(start = process.env.HIVE_DIR || process.cwd()) {
   if (process.env.HIVE_DIR) return path.resolve(process.env.HIVE_DIR);
@@ -46,6 +47,14 @@ function withLock(dir, fn) {
     return fn();
   } finally {
     fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+function readJsonFile(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
   }
 }
 
@@ -168,8 +177,9 @@ export class Store {
   }
 
   // ---------- usage / limits ----------
+  // Stored app-wide (~/.ai-hive/usage.json): a limit on your Claude account applies to every project.
   usage() {
-    const u = this.read('usage.json', {});
+    const u = readJsonFile(path.join(HIVE_HOME, 'usage.json'), {});
     for (const name of Object.keys(u)) {
       if (u[name].date !== today()) Object.assign(u[name], { date: today(), tokens: 0, calls: 0 });
     }
@@ -177,10 +187,16 @@ export class Store {
   }
 
   updateUsage(agent, fn) {
-    return this.update('usage.json', {}, (u) => {
+    fs.mkdirSync(HIVE_HOME, { recursive: true });
+    const file = path.join(HIVE_HOME, 'usage.json');
+    return withLock(HIVE_HOME, () => {
+      const u = readJsonFile(file, {});
       const entry = (u[agent] ||= { date: today(), tokens: 0, calls: 0 });
       if (entry.date !== today()) Object.assign(entry, { date: today(), tokens: 0, calls: 0 });
       fn(entry);
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(u, null, 2));
+      fs.renameSync(tmp, file);
       return entry;
     });
   }

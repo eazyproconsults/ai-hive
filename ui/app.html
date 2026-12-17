@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hive</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2l12 7v14l-12 7-12-7V9z' fill='%23e8a33d'/></svg>">
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1b19; --muted: #6d6b65; --line: #e5e2da; --soft: #efede7;
+    --accent: #e8a33d; --ok: #2f7d4f; --ok-bg: #e7f3ec; --warn: #a86a12; --warn-bg: #fbf1de; --bad: #b83b3b; --bad-bg: #f9e6e6;
+    --claude: #c96442; --codex: #0f8f6f; --gemini: #3f74e0;
+    --radius: 12px; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141413; --panel: #1d1d1b; --ink: #ecebe6; --muted: #9b988f; --line: #31302c; --soft: #262522;
+      --ok-bg: #1c2e23; --warn-bg: #2f2618; --bad-bg: #351f1f; --shadow: none; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  input, select, textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); outline: none; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+  textarea { resize: vertical; min-height: 80px; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 8px 14px; font-weight: 500; white-space: nowrap; }
+  button:hover:not(:disabled) { background: var(--soft); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+  button.primary:hover:not(:disabled) { opacity: .88; background: var(--ink); }
+  button.big { padding: 11px 18px; font-size: 15px; }
+  button.link { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; font-weight: 400; }
+  button.link:hover { background: none; color: var(--ink); }
+  button.danger { color: var(--bad); }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .grow { flex: 1; min-width: 0; }
+  .stack > * + * { margin-top: 12px; }
+  .hidden { display: none !important; }
+
+  /* header */
+  header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { display: flex; align-items: center; gap: 18px; padding: 10px 24px; max-width: 1400px; margin: 0 auto; flex-wrap: wrap; }
+  .logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; }
+  .logo svg { width: 22px; height: 22px; }
+  .project-pick { display: flex; align-items: center; gap: 6px; }
+  .project-pick select { width: auto; min-width: 160px; padding: 6px 10px; }
+  nav { display: flex; gap: 2px; }
+  nav button { border: 0; background: none; padding: 7px 12px; color: var(--muted); border-radius: 8px; }
+  nav button.on { color: var(--ink); background: var(--soft); }
+  nav button .dotcount { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+  .agent-dots { margin-left: auto; display: flex; gap: 12px; }
+  .agent-dot { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  .agent-dot i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  .agent-dot.ready i { background: var(--ok); }
+  .agent-dot.off i { background: var(--bad); }
+  .agent-dot.wait i { background: var(--warn); }
+  main { max-width: 1400px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.2px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .lead { color: var(--muted); margin: 0 0 22px; max-width: 760px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .pad { padding: 18px; }
+  .banner { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn); margin-bottom: 18px; }
+  .banner b { color: var(--ink); }
+  .banner.info { background: var(--soft); color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 99px; background: var(--soft); color: var(--muted); white-space: nowrap; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .who { font-weight: 600; text-transform: capitalize; }
+  .c-claude { color: var(--claude); } .c-codex { color: var(--codex); } .c-gemini { color: var(--gemini); }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--soft); border-radius: 9px; padding: 10px 12px; font-size: 12px; max-height: 340px; overflow: auto; margin: 8px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .empty { text-align: center; padding: 60px 20px; color: var(--muted); }
+  .empty h1 { color: var(--ink); }
+
+  /* accounts */
+  .accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+  .acct { display: flex; flex-direction: column; overflow: hidden; }
+  .acct-head { padding: 18px 18px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
+  .acct-logo { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 18px; flex: none; }
+  .acct-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  .steps { margin: 0; padding: 0; list-style: none; counter-reset: s; }
+  .steps li { counter-increment: s; position: relative; padding: 0 0 12px 32px; }
+  .steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--soft); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+  .steps li.done::before { content: "✓"; background: var(--ok-bg); color: var(--ok); }
+  .result-ok { color: var(--ok); } .result-bad { color: var(--bad); }
+
+  /* board */
+  .board-top { display: flex; gap: 12px; align-items: center; margin-bottom: 18px; flex-wrap: wrap; }
+  .askbar { flex: 1; display: flex; gap: 8px; min-width: 280px; }
+  .askbar select { width: auto; }
+  .columns { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 16px; align-items: start; }
+  @media (max-width: 1000px) { .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .columns { grid-template-columns: 1fr; } .agent-dots { display: none; } }
+  .col { background: var(--soft); border-radius: var(--radius); padding: 12px; min-height: 120px; }
+  .col h2 { display: flex; justify-content: space-between; }
+  .tcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; margin-top: 9px; cursor: pointer; box-shadow: var(--shadow); }
+  .tcard:hover { border-color: var(--muted); }
+  .tcard .t { font-weight: 600; }
+  .tcard .meta { display: flex; gap: 6px; align-items: center; margin-top: 7px; flex-wrap: wrap; }
+  .tcard .last { font-size: 12.5px; color: var(--muted); margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* drawer + modal */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.28); z-index: 20; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 100%); background: var(--panel); z-index: 21; overflow-y: auto; border-left: 1px solid var(--line); padding: 22px 24px 40px; }
+  .modal { position: fixed; top: 8vh; left: 50%; transform: translateX(-50%); width: min(560px, 94vw); max-height: 84vh; overflow-y: auto; background: var(--panel); z-index: 21; border-radius: 14px; padding: 22px 24px; border: 1px solid var(--line); }
+  .close { float: right; border: 0; background: none; font-size: 22px; line-height: 1; padding: 2px 6px; color: var(--muted); }
+  .hist { list-style: none; margin: 0; padding: 0; }
+  .hist li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .folder-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; margin-top: 8px; }
+  .folder-list div { padding: 7px 12px; cursor: pointer; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .folder-list div:hover { background: var(--soft); }
+  label.field { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 7px 12px; }
+  .seg button.on { background: var(--ink); color: var(--panel); }
+
+  /* memory / activity / settings */
+  .list-item { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: flex-start; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .meter { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; min-width: 80px; }
+  .meter i { display: block; height: 100%; }
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 10px 16px; border-radius: 10px; z-index: 40; font-size: 13.5px; max-width: 90vw; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="logo"><svg viewBox="0 0 32 32"><path d="M16 2l12 7v14l-12 7-12-7V9z" fill="#e8a33d"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="#fff" opacity=".85"/></svg>Hive</div>
+    <div class="project-pick">
+      <select id="projectSelect" title="Project"></select>
+      <button id="newProjectBtn" title="New project">+ Project</button>
+    </div>
+    <nav id="nav"></nav>
+    <div class="agent-dots" id="agentDots"></div>
+  </div>
+</header>
+<main id="main"></main>
+<div id="layer"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const AGENTS = ['claude', 'codex', 'gemini'];
+const BRAND = {
+  claude: { color: 'var(--claude)', letter: 'C', signIn: 'Sign in with Claude' },
+  codex: { color: 'var(--codex)', letter: 'X', signIn: 'Sign in with ChatGPT' },
+  gemini: { color: 'var(--gemini)', letter: 'G', signIn: 'Sign in with Google' },
+};
+const S = {
+  view: localStorage.hiveView || 'board',
+  projects: [], current: null, home: '', suggested: '',
+  accounts: null, state: null,
+  sessions: {},      // agent -> session
+  keyOpen: {},       // agent -> bool
+  tests: {},         // agent -> result
+  busy: {},          // agent -> bool
+  drawer: null, modal: null, folder: null, memFilter: '',
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const name = (a) => a ? a[0].toUpperCase() + a.slice(1) : '';
+const who = (a) => `<span class="who c-${esc(a)}">${esc(name(a))}</span>`;
+const fmt = (n) => (n || 0).toLocaleString();
+
+async function api(method, url, data) {
+  const headers = { 'content-type': 'application/json', 'x-hive': '1' };
+  if (S.current) headers['x-project'] = S.current;
+  const r = await fetch(url, { method, headers, body: data ? JSON.stringify(data) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 3500);
+}
+async function act(fn) { try { await fn(); } catch (e) { toast(e.message); } }
+
+// Re-render a region without losing what the user is typing.
+function patch(el, html) {
+  if (!el) return;
+  const keep = {};
+  el.querySelectorAll('input[id], textarea[id], select[id]').forEach((i) => (keep[i.id] = i.type === 'checkbox' ? i.checked : i.value));
+  const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
+  const sel = focus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  el.innerHTML = html;
+  for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i && !i.dataset.fresh) i.type === 'checkbox' ? (i.checked = v) : (i.value = v); }
+  if (focus) { const f = document.getElementById(focus); if (f) { f.focus(); try { f.setSelectionRange(...sel); } catch {} } }
+}
+
+// ---------------- data ----------------
+async function loadProjects() {
+  const p = await api('GET', '/api/projects');
+  S.projects = p.projects; S.home = p.home; S.suggested = p.suggested;
+  const saved = localStorage.hiveProject;
+  S.current = p.projects.some((x) => x.id === saved) ? saved : p.current;
+  renderHeader();
+}
+async function loadAccounts() {
+  S.accounts = await api('GET', '/api/accounts');
+  for (const a of S.accounts) if (a.session && S.sessions[a.name]?.id !== a.session.id) { S.sessions[a.name] = a.session; watch(a.name); }
+  renderHeader(); if (S.view === 'accounts') renderAccounts();
+}
+async function loadState() {
+  if (!S.current) { S.state = null; return; }
+  try { S.state = await api('GET', '/api/state'); } catch (e) { S.state = null; }
+}
+
+// ---------------- header ----------------
+function renderHeader() {
+  $('projectSelect').innerHTML = S.projects.length
+    ? S.projects.map((p) => `<option value="${p.id}" ${p.id === S.current ? 'selected' : ''}>${esc(p.name)}</option>`).join('')
+    : '<option>No project yet</option>';
+  const running = (S.state?.jobs || []).filter((j) => j.status === 'running').length;
+  const signedIn = (S.accounts || []).filter((a) => a.signedIn).length;
+  const tabs = [['board', 'Board'], ['accounts', 'Accounts'], ['memory', 'Memory'], ['activity', 'Activity'], ['settings', 'Settings']];
+  $('nav').innerHTML = tabs.map(([k, label]) => `<button class="${S.view === k ? 'on' : ''}" onclick="go('${k}')">${label}${
+    k === 'activity' && running ? `<span class="dotcount">${running}</span>` : k === 'accounts' && S.accounts && signedIn < 3 ? `<span class="dotcount">${3 - signedIn}</span>` : ''}</button>`).join('');
+  $('agentDots').innerHTML = AGENTS.map((a) => {
+    const acc = (S.accounts || []).find((x) => x.name === a);
+    const st = (S.state?.agents || []).find((x) => x.name === a);
+    let cls = '', tip = 'checking…';
+    if (acc) { cls = acc.signedIn ? 'ready' : 'off'; tip = acc.signedIn ? 'Connected' : acc.installed ? 'Not signed in' : 'Not installed'; }
+    if (acc?.signedIn && st && !st.available) { cls = 'wait'; tip = st.reason; }
+    return `<span class="agent-dot ${cls}" title="${esc(tip)}" onclick="go('accounts')"><i></i>${name(a)}</span>`;
+  }).join('');
+}
+function go(view) { S.view = view; localStorage.hiveView = view; render(); if (view === 'accounts') loadAccounts().catch(() => {}); }
+$('projectSelect').onchange = (e) => act(async () => {
+  S.current = e.target.value; localStorage.hiveProject = S.current;
+  await api('POST', `/api/projects/${S.current}/select`); S.drawer = null; await loadState(); render();
+});
+$('newProjectBtn').onclick = () => openModal('project');
+
+// ---------------- render dispatch ----------------
+function render() {
+  renderHeader();
+  ({ board: renderBoard, accounts: renderAccounts, memory: renderMemory, activity: renderActivity, settings: renderSettings }[S.view] || renderBoard)();
+  renderLayer();
+}
+
+function noProject() {
+  return `<div class="empty"><h1>Start your first project</h1>
+    <p>A project is a folder your AI team works in. Tasks, memory and files are shared between Claude, Codex and Gemini.</p>
+    <button class="primary big" onclick="openModal('project')">Create a project</button></div>`;
+}
+
+// ---------------- accounts ----------------
+function renderAccounts() {
+  const list = S.accounts;
+  const html = `
+    <h1>Connect your AI accounts</h1>
+    <p class="lead">Sign in once with each service. Hive uses each one's official sign-in, so your existing subscriptions are used and no API keys are needed. Connect at least two so they can review each other and take over when one runs out.</p>
+    ${!list ? '<p class="muted"><span class="spinner"></span> Checking your accounts…</p>' : `<div class="accounts">${list.map(accountCard).join('')}</div>`}
+    <p class="muted small" style="margin-top:22px">Your sign-ins are stored by each official tool on this computer (just as if you used it yourself). API keys you paste are stored only in your user folder (~/.ai-hive/secrets.json).</p>`;
+  patch($('main'), html);
+}
+
+function accountCard(a) {
+  const b = BRAND[a.name];
+  const sess = S.sessions[a.name];
+  const running = sess && sess.status === 'running';
+  let badge = a.signedIn ? `<span class="pill ok">● Connected</span>` : a.installed ? `<span class="pill warn">Not signed in</span>` : `<span class="pill">Not installed</span>`;
+  if (running) badge = `<span class="pill warn"><span class="spinner"></span> ${sess.kind === 'install' ? 'Installing' : 'Signing in'}</span>`;
+
+  let body = '';
+  if (running && sess.kind === 'install') {
+    body = `<p>Installing ${esc(a.label)}… this usually takes under a minute.</p>
+      <details><summary>Details</summary><pre>${esc(sess.output.slice(-3000) || 'Starting…')}</pre></details>`;
+  } else if (running && sess.kind === 'login') {
+    const url = sess.urls[sess.urls.length - 1];
+    const codeHint = a.name === 'gemini'
+      ? 'After you approve, Google shows an <b>authorization code</b>. Copy it and paste it here:'
+      : 'If the page shows a <b>code</b> instead of "success", paste it here:';
+    body = `<ol class="steps">
+        <li class="${url ? 'done' : ''}">${url
+          ? `<div>Open the sign-in page and log in with your ${esc(a.company)} account.</div>
+             <div style="margin-top:8px"><a href="${esc(url)}" target="_blank" rel="noopener"><button class="primary">Open sign-in page ↗</button></a></div>
+             <div class="muted small" style="margin-top:6px">A browser tab may already have opened by itself. Either one works.</div>`
+          : `<span class="spinner"></span> Preparing the sign-in page…`}</li>
+        <li>Approve access in your browser.</li>
+        <li>${codeHint}
+          <div class="row" style="margin-top:8px"><input id="code-${a.name}" placeholder="Paste code" autocomplete="off" ${sess.needsCode ? 'style="border-color:var(--accent)"' : ''}>
+          <button onclick="sendCode('${a.name}')">Submit</button></div>
+          ${sess.codeSent ? '<div class="muted small" style="margin-top:6px"><span class="spinner"></span> Code sent, checking…</div>' : ''}</li>
+      </ol>
+      <div class="muted small">Hive checks automatically and turns this card green once you're in.</div>
+      <div class="row"><button class="link" onclick="cancelSession('${a.name}')">Cancel</button><span class="grow"></span>
+      <details style="flex:1"><summary>Details</summary><pre>${esc(sess.output.slice(-3000) || 'Starting…')}</pre></details></div>`;
+  } else if (!a.installed) {
+    body = `<p class="muted">${esc(a.label)} isn't on this computer yet. Hive can install it for you. You don't need admin rights.</p>
+      <button class="primary big" ${S.busy[a.name] ? 'disabled' : ''} onclick="install('${a.name}')">Install ${esc(a.label)}</button>`;
+  } else if (!a.signedIn) {
+    body = `<p class="muted">Works with: ${esc(a.plan)}.</p>
+      <button class="primary big" ${S.busy[a.name] ? 'disabled' : ''} onclick="signIn('${a.name}')">${b.signIn}</button>
+      ${keyForm(a)}`;
+  } else {
+    const t = S.tests[a.name];
+    body = `<div><b>${esc(a.detail || 'Connected')}</b><div class="muted small">${esc(a.method || '')}${a.version ? ' · ' + esc(a.version) : ''}</div></div>
+      ${t ? `<div class="${t.running ? 'muted' : t.ok ? 'result-ok' : 'result-bad'} small">${t.running ? '<span class="spinner"></span> Sending a test message…' : t.ok ? `✓ Working. It replied “${esc(t.reply.trim().slice(0, 60))}” (${fmt(t.tokens)} tokens)` : `✕ ${esc(t.kind)}: ${esc(t.reply.slice(0, 200))}`}</div>` : ''}
+      <div class="row"><button onclick="testAgent('${a.name}')" ${t?.running ? 'disabled' : ''}>Test connection</button><span class="grow"></span>
+      <button class="link danger" onclick="signOut('${a.name}')">Sign out</button></div>`;
+  }
+  if (sess && !running && sess.status !== 'success' && sess.message) body = `<div class="result-bad small">${esc(sess.message)}</div>` + body;
+
+  return `<div class="card acct">
+    <div class="acct-head"><div class="acct-logo" style="background:${b.color}">${b.letter}</div>
+      <div class="grow"><div style="font-weight:700;font-size:16px">${esc(a.label)}</div><div class="muted small">${esc(a.company)}</div></div>${badge}</div>
+    <div class="acct-body">${body}</div></div>`;
+}
+
+function keyForm(a) {
+  if (!S.keyOpen[a.name]) return `<button class="link small" onclick="S.keyOpen.${a.name}=true;renderAccounts()">Use an API key instead</button>`;
+  return `<div class="stack" style="border-top:1px solid var(--line);padding-top:12px">
+    <label class="field">${esc(a.keyLabel)} <a class="muted small" href="${esc(a.keyUrl)}" target="_blank" rel="noopener">get one ↗</a></label>
+    <div class="row"><input id="key-${a.name}" type="password" placeholder="Paste key" autocomplete="off"><button onclick="saveKey('${a.name}')">Save</button></div>
+    <div class="muted small">API keys are billed per use by ${esc(a.company)}, separately from a subscription.</div></div>`;
+}
+
+async function install(agent) { await act(async () => { S.busy[agent] = true; S.sessions[agent] = await api('POST', `/api/accounts/${agent}/install`); renderAccounts(); watch(agent); }); S.busy[agent] = false; }
+async function signIn(agent) { await act(async () => { S.busy[agent] = true; S.sessions[agent] = await api('POST', `/api/accounts/${agent}/login`); renderAccounts(); watch(agent); }); S.busy[agent] = false; }
+function sendCode(agent) {
+  const code = $('code-' + agent).value.trim();
+  if (!code) return toast('Paste the code first');
+  act(async () => { S.sessions[agent] = await api('POST', `/api/sessions/${S.sessions[agent].id}/input`, { text: code }); $('code-' + agent).value = ''; renderAccounts(); });
+}
+function cancelSession(agent) { act(async () => { S.sessions[agent] = await api('POST', `/api/sessions/${S.sessions[agent].id}/cancel`); delete S.sessions[agent]; renderAccounts(); }); }
+function saveKey(agent) {
+  const key = $('key-' + agent).value.trim();
+  act(async () => { await api('POST', `/api/accounts/${agent}/apikey`, { key }); S.keyOpen[agent] = false; toast(`${name(agent)} connected with an API key`); await loadAccounts(); });
+}
+function signOut(agent) {
+  if (!confirm(`Sign ${name(agent)} out of Hive on this computer?`)) return;
+  act(async () => { await api('POST', `/api/accounts/${agent}/logout`); delete S.tests[agent]; await loadAccounts(); });
+}
+function testAgent(agent) {
+  S.tests[agent] = { running: true }; renderAccounts();
+  act(async () => { try { S.tests[agent] = await api('POST', `/api/accounts/${agent}/test`); } catch (e) { S.tests[agent] = { ok: false, kind: 'error', reply: e.message }; } renderAccounts(); });
+}
+async function watch(agent) {
+  while (S.sessions[agent]?.status === 'running') {
+    await new Promise((r) => setTimeout(r, 1000));
+    const id = S.sessions[agent]?.id; if (!id) return;
+    try { S.sessions[agent] = await api('GET', `/api/sessions/${id}`); } catch { return; }
+    if (S.view === 'accounts') renderAccounts();
+  }
+  const s = S.sessions[agent];
+  if (s?.status === 'success') { toast(`${name(agent)}: ${s.message}`); delete S.sessions[agent]; }
+  await loadAccounts();
+}
+
+// ---------------- board ----------------
+const COLS = [['todo', 'To do'], ['in_progress', 'Working'], ['review', 'In review'], ['done', 'Done']];
+function renderBoard() {
+  if (!S.current) return patch($('main'), noProject());
+  if (!S.state) return patch($('main'), '<p class="muted"><span class="spinner"></span> Loading…</p>');
+  const connected = (S.accounts || []).filter((a) => a.signedIn).length;
+  let banner = '';
+  if (S.accounts && connected === 0) banner = `<div class="banner"><span class="grow"><b>No AI connected yet.</b> Sign in to at least one account to start working.</span><button class="primary" onclick="go('accounts')">Connect accounts</button></div>`;
+  else if (S.accounts && connected === 1) banner = `<div class="banner info"><span class="grow">Only one AI is connected. Connect a second one so they can review each other's work and take over when one hits its limit.</span><button onclick="go('accounts')">Connect another</button></div>`;
+  const byCol = { todo: [], in_progress: [], review: [], done: [] };
+  for (const t of S.state.tasks) (byCol[t.status === 'blocked' ? 'todo' : t.status] || byCol.todo).push(t);
+  const runningTitles = new Set(S.state.jobs.filter((j) => j.status === 'running').map((j) => j.title));
+  const html = `${banner}
+    <div class="board-top">
+      <button class="primary big" onclick="openModal('task')">+ New task</button>
+      <div class="askbar"><input id="askInput" placeholder="Quick question for the team… (any AI with quota left answers)" onkeydown="if(event.key==='Enter')askTeam()">
+        <select id="askAgent"><option value="">Any AI</option>${AGENTS.map((a) => `<option value="${a}">${name(a)}</option>`).join('')}</select>
+        <button onclick="askTeam()">Ask</button></div>
+    </div>
+    <div class="columns">${COLS.map(([k, label]) => `<div class="col"><h2><span>${label}</span><span>${byCol[k].length}</span></h2>
+      ${byCol[k].map((t) => taskCard(t, runningTitles.has(t.title))).join('') || `<div class="muted small" style="padding:10px 2px">${k === 'todo' ? 'Nothing waiting.' : '—'}</div>`}</div>`).join('')}</div>`;
+  patch($('main'), html);
+}
+function taskCard(t, running) {
+  const last = [...t.history].reverse().find((h) => h.summary);
+  const status = t.status === 'blocked' ? '<span class="pill bad">blocked</span>' : running ? '<span class="pill warn"><span class="spinner"></span> running</span>' : '';
+  return `<div class="tcard" onclick="openDrawer('${t.id}')">
+    <div class="t">${esc(t.title)}</div>
+    ${last ? `<div class="last">${esc(last.summary)}</div>` : ''}
+    <div class="meta">${status}${t.assignee ? `<span class="pill">${who(t.assignee)}</span>` : ''}${t.reviews.length ? `<span class="pill">${t.reviews.length} review${t.reviews.length > 1 ? 's' : ''}</span>` : ''}<span class="muted small" style="margin-left:auto">${when(t.updatedAt)}</span></div></div>`;
+}
+function askTeam() {
+  const q = $('askInput').value.trim(); if (!q) return;
+  act(async () => { await api('POST', '/api/ask', { question: q, agent: $('askAgent').value }); $('askInput').value = ''; toast('Asked. The answer will appear in Activity.'); await refresh(); });
+}
+
+// ---------------- drawer: task details ----------------
+function openDrawer(id) { S.drawer = id; S.modal = null; renderLayer(); }
+function closeLayer() { S.drawer = null; S.modal = null; renderLayer(); }
+function renderLayer() {
+  const L = $('layer');
+  if (S.drawer && S.state) {
+    const t = S.state.tasks.find((x) => x.id === S.drawer);
+    if (!t) { S.drawer = null; L.innerHTML = ''; return; }
+    const running = S.state.jobs.some((j) => j.status === 'running' && j.title === t.title);
+    const job = S.state.jobs.find((j) => j.title === t.title);
+    const html = `<div class="overlay" onclick="closeLayer()"></div><div class="drawer">
+      <button class="close" onclick="closeLayer()">×</button>
+      <div class="muted small">${t.id} · created ${when(t.createdAt)}</div>
+      <h1 style="margin:6px 0 8px">${esc(t.title)}</h1>
+      ${t.description ? `<p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
+      <div class="card pad" style="margin:16px 0">
+        ${running ? `<div><span class="spinner"></span> <b>${who(job.agent)}</b> is working on this…</div><details open><summary>Live output</summary><pre>${esc(job.output.slice(-5000))}</pre></details>` : `
+        <div class="row" style="flex-wrap:wrap">
+          <select id="runAgent" style="width:auto"><option value="">Best available AI</option>${AGENTS.map((a) => `<option value="${a}" ${t.prefer === a ? 'selected' : ''}>${name(a)}</option>`).join('')}</select>
+          <label class="row small" style="gap:6px"><input type="checkbox" id="runReview" ${S.state.config.review?.enabled !== false ? 'checked' : ''} style="width:auto"> Another AI reviews it</label>
+          <span class="grow"></span>
+          <button class="primary" onclick="runTask('${t.id}')">${t.status === 'done' ? 'Run again' : t.history.length > 2 ? 'Continue' : 'Start'}</button>
+        </div>
+        ${job && job.status !== 'running' && job.result ? `<div class="small" style="margin-top:10px">Last run: <b>${esc(job.result.status || job.status)}</b>${job.result.error ? ' · ' + esc(job.result.error) : ''}</div>` : ''}`}
+      </div>
+      <h2>What happened</h2>
+      <ul class="hist">${t.history.slice().reverse().map((h) => `<li><span class="muted small">${when(h.at)}</span> · ${AGENTS.includes(h.by) ? who(h.by) : `<b>${esc(name(h.by))}</b>`} ${esc(h.event)}${h.summary ? `<div class="muted">${esc(h.summary)}</div>` : ''}</li>`).join('')}</ul>
+      ${t.handoff ? `<h2 style="margin-top:20px">Latest handoff note</h2><pre>${esc(t.handoff)}</pre>` : ''}
+      ${t.reviews.length ? `<h2 style="margin-top:20px">Reviews</h2>${t.reviews.map((r) => `<details style="margin-bottom:8px"><summary>${who(r.by)} reviewed ${who(r.of)}'s work: <span class="pill ${r.verdict === 'APPROVE' ? 'ok' : 'warn'}">${r.verdict === 'APPROVE' ? 'approved' : 'changes requested'}</span></summary><pre>${esc(r.notes)}</pre></details>`).join('')}` : ''}
+      <div class="row" style="margin-top:24px">
+        ${t.status !== 'done' ? `<button onclick="moveTask('${t.id}','done')">Mark done</button>` : `<button onclick="moveTask('${t.id}','todo')">Reopen</button>`}
+        <span class="grow"></span><button class="link danger" onclick="deleteTask('${t.id}')">Delete task</button>
+      </div></div>`;
+    patch(L, html);
+    return;
+  }
+  if (S.modal === 'task') {
+    patch(L, `<div class="overlay" onclick="closeLayer()"></div><div class="modal stack">
+      <button class="close" onclick="closeLayer()">×</button>
+      <h1>New task</h1>
+      <div><label class="field" for="ntTitle">What should the team do?</label><input id="ntTitle" placeholder="e.g. Add a contact form to the website"></div>
+      <div><label class="field" for="ntDesc">Details <span class="muted small">(optional)</span></label><textarea id="ntDesc" placeholder="Anything that helps: requirements, files, what “done” looks like"></textarea></div>
+      <div><label class="field" for="ntPrefer">Who should start?</label><select id="ntPrefer"><option value="">Best available AI</option>${AGENTS.map((a) => `<option value="${a}">${name(a)}</option>`).join('')}</select></div>
+      <div class="row"><label class="row small" style="gap:6px"><input type="checkbox" id="ntRun" checked style="width:auto"> Start right away</label><span class="grow"></span>
+      <button onclick="closeLayer()">Cancel</button><button class="primary" onclick="createTask()">Add task</button></div></div>`);
+    setTimeout(() => $('ntTitle')?.focus());
+    return;
+  }
+  if (S.modal === 'project') {
+    const f = S.folder;
+    patch(L, `<div class="overlay" onclick="closeLayer()"></div><div class="modal stack">
+      <button class="close" onclick="closeLayer()">×</button>
+      <h1>New project</h1>
+      <p class="muted" style="margin:0">A project is a folder your AI team works in. Use a new folder, or an existing code folder.</p>
+      <div><label class="field" for="npName">Project name</label><input id="npName" placeholder="e.g. My website" oninput="renderLayer()"></div>
+      <div><label class="field">Folder</label>
+        <div class="seg"><button class="${!f ? 'on' : ''}" onclick="S.folder=null;renderLayer()">Create a new folder</button><button class="${f ? 'on' : ''}" onclick="browse(S.folder?.path)">Use an existing folder</button></div>
+        ${!f ? `<div class="muted small" style="margin-top:8px">Will be created at <b>${esc(S.suggested)}/${esc(($('npName')?.value || 'my-project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-project')}</b></div>`
+        : `<div class="row" style="margin-top:8px"><button onclick="browse(S.folder.parent)" ${f.parent ? '' : 'disabled'}>↑ Up</button><div class="grow small" style="word-break:break-all"><b>${esc(f.path)}</b>${f.isProject ? ' <span class="pill ok">already a Hive project</span>' : ''}</div></div>
+           <div class="folder-list">${f.dirs.map((d, i) => `<div onclick="browse(S.folder.dirs[${i}].path)">📁 ${esc(d.name)}</div>`).join('') || '<div class="muted">No sub-folders</div>'}</div>
+           <div class="muted small" style="margin-top:6px">Open the folder you want, then press Create. The current folder (shown in bold) is used.</div>`}
+      </div>
+      <div class="row"><span class="grow"></span><button onclick="closeLayer()">Cancel</button><button class="primary" onclick="createProject()">Create project</button></div></div>`);
+    return;
+  }
+  L.innerHTML = '';
+}
+function openModal(kind) { S.modal = kind; S.drawer = null; if (kind === 'project') S.folder = null; renderLayer(); }
+async function browse(p) { await act(async () => { S.folder = await api('GET', '/api/fs?path=' + encodeURIComponent(p || S.home)); renderLayer(); }); }
+function createProject() {
+  const nm = $('npName').value.trim(); if (!nm) return toast('Give the project a name');
+  act(async () => {
+    const p = await api('POST', '/api/projects', { name: nm, path: S.folder?.path });
+    S.current = p.id; localStorage.hiveProject = p.id; closeLayer(); await loadProjects(); await loadState(); go('board'); toast(`Project “${p.name}” ready`);
+  });
+}
+function createTask() {
+  const title = $('ntTitle').value.trim(); if (!title) return toast('Give the task a title');
+  act(async () => {
+    await api('POST', '/api/tasks', { title, description: $('ntDesc').value, prefer: $('ntPrefer').value, run: $('ntRun').checked });
+    closeLayer(); await refresh();
+  });
+}
+function runTask(id) { act(async () => { await api('POST', `/api/tasks/${id}/run`, { agent: $('runAgent').value, review: $('runReview').checked }); await refresh(); }); }
+function moveTask(id, status) { act(async () => { await api('POST', `/api/tasks/${id}`, { status }); await refresh(); }); }
+function deleteTask(id) { if (confirm('Delete this task?')) act(async () => { await api('DELETE', `/api/tasks/${id}`); S.drawer = null; await refresh(); }); }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLayer(); });
+
+// ---------------- memory ----------------
+function renderMemory() {
+  if (!S.current) return patch($('main'), noProject());
+  if (!S.state) return;
+  const f = S.memFilter.toLowerCase();
+  const items = S.state.memory.filter((m) => !f || m.text.toLowerCase().includes(f));
+  patch($('main'), `<h1>Shared memory</h1>
+    <p class="lead">Facts every AI is given on every run: decisions, conventions, things to avoid. The AIs add to it themselves as they work, and you can too.</p>
+    <div class="card pad stack">
+      <div class="row"><input id="memText" placeholder="e.g. We use Tailwind for styling. Never edit files in /legacy." onkeydown="if(event.key==='Enter')addMemory()"><button class="primary" onclick="addMemory()">Remember</button></div>
+      <input id="memFilter" placeholder="Search memory…" oninput="S.memFilter=this.value;renderMemory()" value="${esc(S.memFilter)}">
+      <div>${items.map((m) => `<div class="list-item"><span class="pill">${AGENTS.includes(m.by) ? who(m.by) : esc(name(m.by))}</span><div class="grow">${esc(m.text)}<div class="muted small">${when(m.at)}</div></div><button class="link danger small" onclick="forget('${m.id}')">Forget</button></div>`).join('') || '<div class="muted" style="padding:10px 0">Nothing remembered yet.</div>'}</div>
+    </div>`);
+}
+function addMemory() { const text = $('memText').value.trim(); if (!text) return; act(async () => { await api('POST', '/api/memory', { text }); $('memText').value = ''; await refresh(); }); }
+function forget(id) { act(async () => { await api('DELETE', `/api/memory/${id}`); await refresh(); }); }
+
+// ---------------- activity ----------------
+function renderActivity() {
+  if (!S.current) return patch($('main'), noProject());
+  if (!S.state) return;
+  const jobs = S.state.jobs;
+  patch($('main'), `<h1>Activity</h1><p class="lead">What your AIs are doing right now, and everything they've done in this project.</p>
+    <div class="two"><div class="card pad"><h2>Live</h2>${jobs.map((j) => `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
+        <div class="row"><b class="grow">${esc(j.kind === 'ask' ? 'Question: ' : '')}${esc(j.title)}</b>
+        <span class="pill ${j.status === 'running' ? 'warn' : j.status === 'failed' || j.result?.error || j.result?.status === 'blocked' ? 'bad' : 'ok'}">${j.status === 'running' ? '<span class="spinner"></span> ' + esc(name(j.agent) || 'starting') : esc(j.result?.status || j.status)}</span></div>
+        ${j.result?.error ? `<div class="result-bad small">${esc(j.result.error)}</div>` : ''}
+        <details ${j.status === 'running' || j.kind === 'ask' ? 'open' : ''}><summary>${j.kind === 'ask' ? 'Answer' : 'Output'}</summary><pre>${esc(j.output.slice(-6000) || '…')}</pre></details></div>`).join('') || '<div class="muted">Nothing running. Start a task from the Board.</div>'}</div>
+      <div class="card pad"><h2>History</h2><table><tr><th>When</th><th>AI</th><th>Step</th><th>Result</th><th>Tokens</th></tr>
+        ${S.state.runs.map((r) => `<tr><td class="small muted">${when(r.startedAt)}</td><td>${who(r.agent)}</td><td>${esc(r.label)}</td><td><span class="pill ${r.kind === 'ok' ? 'ok' : r.kind === 'limit' ? 'warn' : 'bad'}">${r.kind === 'ok' ? 'done' : esc(r.kind)}</span></td><td class="small">${fmt(r.tokens)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No runs yet.</td></tr>'}</table></div></div>`);
+}
+
+// ---------------- settings ----------------
+function renderSettings() {
+  if (!S.current) return patch($('main'), noProject());
+  if (!S.state) return;
+  const c = S.state.config;
+  patch($('main'), `<h1>Settings</h1><p class="lead">How work is shared between your AIs in <b>${esc(S.state.project.name)}</b> <span class="muted small">(${esc(S.state.project.path)})</span>.</p>
+    <div class="two">
+      <div class="card pad stack">
+        <h2>Who goes first</h2>
+        <div class="muted small" style="margin-top:0">When an AI is out of quota or not signed in, the next one takes over.</div>
+        ${c.order.map((a, i) => `<div class="row"><b style="width:20px">${i + 1}.</b><span class="grow">${who(a)}</span>
+          <button ${i === 0 ? 'disabled' : ''} onclick="moveOrder(${i},-1)">↑</button><button ${i === c.order.length - 1 ? 'disabled' : ''} onclick="moveOrder(${i},1)">↓</button></div>`).join('')}
+        <div><label class="field" for="setStrategy">Spreading work</label><select id="setStrategy" data-fresh="1" onchange="saveSettings({strategy:this.value})">
+          <option value="order" ${c.strategy === 'order' ? 'selected' : ''}>Always use the order above</option>
+          <option value="most-budget-left" ${c.strategy === 'most-budget-left' ? 'selected' : ''}>Use whichever has the most budget left today</option></select></div>
+        <label class="row" style="gap:8px"><input type="checkbox" data-fresh="1" style="width:auto" ${c.review?.enabled !== false ? 'checked' : ''} onchange="saveSettings({review:this.checked})"> Another AI reviews every finished task</label>
+      </div>
+      <div class="card pad stack">
+        <h2>Usage today</h2>
+        <table><tr><th>AI</th><th>Tokens today</th><th>Daily budget</th><th>Status</th></tr>
+        ${S.state.agents.map((a) => `<tr><td>${who(a.name)}</td><td>${fmt(a.tokensToday)}<div class="meter"><i style="width:${a.budget ? Math.min(100, (a.tokensToday / a.budget) * 100) : 0}%;background:${BRAND[a.name]?.color}"></i></div></td>
+          <td><input id="budget-${a.name}" type="number" min="0" step="100000" value="${c.budgets[a.name] || ''}" style="width:130px" onchange="saveBudget('${a.name}',this.value)"></td>
+          <td class="small ${a.available ? 'result-ok' : 'muted'}">${esc(a.available ? 'ready' : a.reason)}</td></tr>`).join('')}</table>
+        <div class="muted small">The budget is your own daily cap. When an AI reaches it, Hive switches to the next one. Real usage limits are detected automatically, and the AI is paused until its reset time.</div>
+        <div><button onclick="resetLimits()">Clear pauses and limits</button></div>
+      </div></div>`);
+}
+function moveOrder(i, d) { const o = [...S.state.config.order]; [o[i], o[i + d]] = [o[i + d], o[i]]; saveSettings({ order: o }); }
+function saveBudget(a, v) { saveSettings({ budgets: { [a]: v } }); }
+function saveSettings(b) { act(async () => { await api('POST', '/api/settings', b); await refresh(); toast('Saved'); }); }
+function resetLimits() { act(async () => { await api('POST', '/api/reset-limits'); await refresh(); toast('Cleared'); }); }
+
+// ---------------- loop ----------------
+async function refresh() {
+  await loadState();
+  if (S.view !== 'accounts') render(); else { renderHeader(); renderLayer(); }
+}
+(async function start() {
+  await act(loadProjects);
+  await refresh();
+  loadAccounts().then(() => {
+    if (S.accounts && !S.accounts.some((a) => a.signedIn) && !localStorage.hiveView) go('accounts');
+  });
+  setInterval(() => { if (!document.hidden) refresh(); }, 2500);
+  setInterval(() => { if (!document.hidden && !Object.values(S.sessions).some((s) => s.status === 'running')) loadAccounts().catch(() => {}); }, 15000);
+})();
+</script>
+</body>
+</html>
