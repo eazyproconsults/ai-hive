@@ -4,7 +4,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { runTask, ask, agentStatus, addUserMessage, ensureMessages } from './orchestrator.js';
@@ -25,6 +26,68 @@ export function openBrowser(url) {
   try {
     spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
   } catch {}
+}
+
+
+// ---------- version / replacing an older running copy ----------
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const VERSION = 'v' + JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version;
+export const BUILD = (() => {
+  const h = crypto.createHash('sha1');
+  for (const d of ['src', 'ui', 'bin']) {
+    for (const f of fs.readdirSync(path.join(ROOT_DIR, d)).sort()) {
+      try { h.update(f).update(fs.readFileSync(path.join(ROOT_DIR, d, f))); } catch {}
+    }
+  }
+  return h.digest('hex').slice(0, 10);
+})();
+
+async function probe(port) {
+  const get = async (p) => {
+    const r = await fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(2000) });
+    return { ok: r.ok, text: await r.text() };
+  };
+  try {
+    const v = await get('/api/version');
+    if (v.ok) {
+      const j = JSON.parse(v.text);
+      if (j.app === 'hive') return { up: true, hive: true, version: j.version, build: j.build };
+    }
+    const home = await get('/');
+    return { up: true, hive: /<title>Hive<\/title>/.test(home.text) };
+  } catch {
+    return { up: false };
+  }
+}
+
+async function stopOther(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: 'POST', headers: { 'x-hive': '1' }, signal: AbortSignal.timeout(2000) });
+    if (r.ok) return;
+  } catch {}
+  // Older versions have no shutdown button: find the process listening on the port.
+  const pids = new Set();
+  try {
+    if (process.platform === 'win32') {
+      const out = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8' }).stdout || '';
+      for (const line of out.split(/\r?\n/)) {
+        const c = line.trim().split(/\s+/);
+        if (c[1]?.endsWith(`:${port}`) && /LISTEN/i.test(c[3] || '')) pids.add(c[4]);
+      }
+    } else {
+      const out = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' }).stdout || '';
+      out.split(/\s+/).filter(Boolean).forEach((p) => pids.add(p));
+      if (!pids.size) {
+        const ss = spawnSync('ss', ['-ltnp', `sport = :${port}`], { encoding: 'utf8' }).stdout || '';
+        for (const m of ss.matchAll(/pid=(\d+)/g)) pids.add(m[1]);
+      }
+    }
+  } catch {}
+  for (const pid of pids) {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', pid, '/T', '/F']);
+    else try { process.kill(Number(pid), 'SIGTERM'); } catch {}
+  }
 }
 
 export function startServer({ port = 4321, open = true } = {}) {
@@ -173,11 +236,19 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { path: dir, parent: parent === dir ? null : parent, dirs, isProject: fs.existsSync(path.join(dir, '.hive', 'config.json')) };
   });
 
+  route('GET', /^\/api\/version$/, () => ({ app: 'hive', version: VERSION, build: BUILD }));
+  route('POST', /^\/api\/shutdown$/, () => {
+    console.log('Closing this copy of Hive because a newer one is starting.');
+    setTimeout(() => process.exit(0), 150);
+    return { ok: true };
+  });
+
   // ---------- project work ----------
   route('GET', /^\/api\/state$/, (req) => {
     const { project, store } = storeFor(req);
     const cfg = store.config();
     return {
+      build: BUILD,
       project,
       config: { order: cfg.order, strategy: cfg.strategy, review: cfg.review, timeoutMinutes: cfg.timeoutMinutes, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
       agents: cfg.order.map((n) => agentStatus(store, n)),
@@ -344,19 +415,35 @@ export function startServer({ port = 4321, open = true } = {}) {
     send(404, { error: 'not found' });
   });
 
-  server.listen(port, '127.0.0.1', () => {
+  const listen = () => server.listen(port, '127.0.0.1');
+  server.on('listening', () => {
     const url = `http://localhost:${port}`;
-    console.log(`\n  Hive is running →  ${url}\n  (keep this window open; close it to stop Hive)\n`);
+    console.log(`\n  Hive ${VERSION} is running →  ${url}\n  (keep this window open; close it to stop Hive)\n`);
     if (open) openBrowser(url);
   });
-  server.on('error', (e) => {
-    if (e.code === 'EADDRINUSE') {
-      console.log(`Hive already seems to be running at http://localhost:${port}. Opening it.`);
+  let retried = false;
+  server.on('error', async (e) => {
+    if (e.code !== 'EADDRINUSE') throw e;
+    const other = await probe(port);
+    if (other.build === BUILD) {
+      console.log(`Hive is already running at http://localhost:${port}. Opening it.`);
       if (open) openBrowser(`http://localhost:${port}`);
       process.exit(0);
     }
-    throw e;
+    if (other.hive && !retried) {
+      // An older copy of Hive is still running: replace it with this one.
+      retried = true;
+      console.log(`An older Hive${other.version ? ` (${other.version})` : ''} is still running. Closing it and starting ${VERSION}…`);
+      await stopOther(port);
+      for (let i = 0; i < 40 && (await probe(port)).up; i++) await new Promise((r) => setTimeout(r, 250));
+      return listen();
+    }
+    console.log(`Port ${port} is busy${other.hive ? ' (the old Hive could not be closed: close its window, or restart your computer)' : ' (used by another program)'}. Trying ${port + 1}…`);
+    port += 1;
+    retried = false;
+    listen();
   });
+  listen();
   return server;
 }
 

@@ -201,7 +201,7 @@
 <body>
 <header>
   <div class="bar">
-    <div class="logo"><svg viewBox="0 0 32 32"><path d="M16 2l12 7v14l-12 7-12-7V9z" fill="#e8a33d"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="#fff" opacity=".85"/></svg>Hive</div>
+    <div class="logo"><svg viewBox="0 0 32 32"><path d="M16 2l12 7v14l-12 7-12-7V9z" fill="#e8a33d"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="#fff" opacity=".85"/></svg>Hive <span id="ver" class="muted small" style="font-weight:400"></span></div>
     <div class="project-pick">
       <select id="projectSelect" title="Project"></select>
       <button id="newProjectBtn" title="New project">+ Project</button>
@@ -329,6 +329,8 @@ async function loadAccounts() {
 async function loadState() {
   if (!S.current) { S.state = null; return; }
   try { S.state = await api('GET', '/api/state'); } catch (e) { S.state = null; }
+  // Hive was updated and restarted: load the new page.
+  if (S.state?.build && S.build && S.state.build !== S.build) location.reload();
 }
 
 // ---------------- header ----------------
@@ -878,6 +880,7 @@ async function refresh() {
   if (S.view !== 'accounts') render(); else { renderHeader(); renderLayer(); }
 }
 (async function start() {
+  try { const v = await api('GET', '/api/version'); S.build = v.build; $('ver').textContent = v.version; } catch {}
   await act(loadProjects);
   await refresh();
   loadAccounts().then(() => {
