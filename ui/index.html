@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hive</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e4e2dc;
+    --claude: #c96442; --codex: #10a37f; --gemini: #4285f4; --ok: #2f7d4f; --warn: #b7791f; --bad: #b83b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9892; --line: #33322f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
+  header .proj { color: var(--muted); font-size: 12px; }
+  .agents { display: flex; gap: 10px; margin-left: auto; flex-wrap: wrap; }
+  .agent { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; min-width: 170px; }
+  .agent b { text-transform: capitalize; }
+  .agent .bar { height: 4px; background: var(--line); border-radius: 2px; margin: 5px 0 3px; overflow: hidden; }
+  .agent .bar i { display: block; height: 100%; }
+  .agent small { color: var(--muted); display: block; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 20px; padding: 20px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 0 0 12px; }
+  input, textarea, select, button { font: inherit; color: inherit; }
+  input, textarea, select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  textarea { min-height: 60px; resize: vertical; }
+  button { padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; }
+  button.primary { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+  button:hover { filter: brightness(.95); }
+  .row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .row > button, .row > select.narrow { flex: 0 0 auto; width: auto; }
+  .task { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 8px; cursor: pointer; }
+  .task:hover { border-color: var(--muted); }
+  .task .top { display: flex; gap: 8px; align-items: center; }
+  .task .title { font-weight: 600; flex: 1; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
+  .s-done { color: var(--ok); border-color: var(--ok); }
+  .s-blocked { color: var(--bad); border-color: var(--bad); }
+  .s-review, .s-in_progress { color: var(--warn); border-color: var(--warn); }
+  .detail { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; cursor: default; }
+  .hist { font-size: 13px; margin: 0; padding: 0; list-style: none; }
+  .hist li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .hist .who { font-weight: 600; text-transform: capitalize; }
+  .muted { color: var(--muted); }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 320px; overflow: auto; margin: 8px 0 0; }
+  .mem { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .mem span { flex: 1; }
+  .mem button { padding: 0 8px; font-size: 12px; }
+  .by { font-size: 11px; text-transform: capitalize; font-weight: 600; }
+  .job { margin-top: 10px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Hive</h1>
+    <div class="proj" id="proj"></div>
+  </div>
+  <div class="agents" id="agents"></div>
+  <button id="reset" title="Clear cooldowns and login flags after you've logged in again">Reset limits</button>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>New task</h2>
+      <input id="t-title" placeholder="What should the team do?">
+      <textarea id="t-desc" placeholder="Details, acceptance criteria (optional)" style="margin-top:8px"></textarea>
+      <div class="row">
+        <select id="t-prefer" class="narrow"><option value="">Any AI</option><option>claude</option><option>codex</option><option>gemini</option></select>
+        <span></span>
+        <button class="primary" id="t-add">Add task</button>
+      </div>
+    </section>
+    <section>
+      <h2>Tasks</h2>
+      <div id="tasks"></div>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>Activity</h2>
+      <div id="jobs"></div>
+    </section>
+    <section>
+      <h2>Ask the team</h2>
+      <textarea id="q" placeholder="Quick question — any AI with quota left answers"></textarea>
+      <div class="row">
+        <select id="q-agent" class="narrow"><option value="">Any AI</option><option>claude</option><option>codex</option><option>gemini</option></select>
+        <span></span>
+        <button class="primary" id="q-send">Ask</button>
+      </div>
+    </section>
+    <section>
+      <h2>Shared memory</h2>
+      <div class="row" style="margin-top:0">
+        <input id="m-text" placeholder="A fact every AI should know (e.g. 'Use pnpm, not npm')">
+        <button id="m-add">Save</button>
+      </div>
+      <div id="memory" style="margin-top:8px"></div>
+    </section>
+  </div>
+</main>
+<script>
+const COLORS = { claude: 'var(--claude)', codex: 'var(--codex)', gemini: 'var(--gemini)' };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const open = new Set();
+let state = null;
+
+async function api(method, url, data) {
+  const r = await fetch(url, { method, headers: { 'content-type': 'application/json', 'x-hive': '1' }, body: data ? JSON.stringify(data) : undefined });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function renderAgents() {
+  $('agents').innerHTML = state.agents.map((a) => {
+    const pct = a.budget ? Math.min(100, (a.tokensToday / a.budget) * 100) : 0;
+    const color = a.available ? 'var(--ok)' : 'var(--bad)';
+    return `<div class="agent">
+      <span class="dot" style="background:${color}"></span><b style="color:${COLORS[a.name] || 'inherit'}">${esc(a.name)}</b>
+      <div class="bar"><i style="width:${pct}%;background:${COLORS[a.name] || 'var(--muted)'}"></i></div>
+      <small>${(a.tokensToday || 0).toLocaleString()}${a.budget ? ' / ' + a.budget.toLocaleString() : ''} tokens · ${esc(a.reason)}</small>
+    </div>`;
+  }).join('');
+}
+
+function taskDetail(t) {
+  const hist = t.history.map((h) => `<li><span class="muted">${when(h.at)}</span> · <span class="who" style="color:${COLORS[h.by] || 'inherit'}">${esc(h.by)}</span> ${esc(h.event)}${h.summary ? ` — ${esc(h.summary)}` : ''}</li>`).join('');
+  const reviews = t.reviews.map((r) => `<details><summary><b style="color:${COLORS[r.by]}">${esc(r.by)}</b> reviewed ${esc(r.of)}: <b>${esc(r.verdict)}</b></summary><pre>${esc(r.notes)}</pre></details>`).join('');
+  return `<div class="detail" onclick="event.stopPropagation()">
+    ${t.description ? `<p>${esc(t.description)}</p>` : ''}
+    <div class="row">
+      <select class="narrow" id="run-agent-${t.id}"><option value="">Best available AI</option><option>claude</option><option>codex</option><option>gemini</option></select>
+      <label style="flex:0 0 auto"><input type="checkbox" id="run-review-${t.id}" checked style="width:auto"> cross-review</label>
+      <span></span>
+      <button class="primary" onclick="runTask('${t.id}')">${t.status === 'done' ? 'Run again' : t.history.length > 1 ? 'Continue' : 'Run'}</button>
+      ${t.status !== 'done' ? `<button onclick="setStatus('${t.id}','done')">Mark done</button>` : ''}
+    </div>
+    <h2 style="margin-top:14px">History</h2><ul class="hist">${hist}</ul>
+    ${t.handoff ? `<h2 style="margin-top:14px">Latest handoff</h2><pre>${esc(t.handoff)}</pre>` : ''}
+    ${reviews ? `<h2 style="margin-top:14px">Reviews</h2>${reviews}` : ''}
+  </div>`;
+}
+
+function renderTasks() {
+  // keep the user's picks inside open task panels across refreshes
+  const keep = {};
+  $('tasks').querySelectorAll('select, input').forEach((el) => (keep[el.id] = el.type === 'checkbox' ? el.checked : el.value));
+  setTimeout(() => Object.entries(keep).forEach(([id, v]) => { const el = $(id); if (el) el.type === 'checkbox' ? (el.checked = v) : (el.value = v); }));
+  $('tasks').innerHTML = state.tasks.length ? state.tasks.map((t) => `
+    <div class="task" onclick="toggle('${t.id}')">
+      <div class="top">
+        <span class="title">${esc(t.title)}</span>
+        ${t.assignee ? `<span class="by" style="color:${COLORS[t.assignee]}">${esc(t.assignee)}</span>` : ''}
+        <span class="pill s-${t.status}">${esc(t.status.replace('_', ' '))}</span>
+      </div>
+      <div class="muted" style="font-size:12px">${t.id} · updated ${when(t.updatedAt)}${t.prefer ? ' · prefers ' + esc(t.prefer) : ''}</div>
+      ${open.has(t.id) ? taskDetail(t) : ''}
+    </div>`).join('') : '<div class="empty">No tasks yet. Add one above.</div>';
+}
+
+function renderJobs() {
+  const runs = state.runs.slice(0, 8);
+  const jobs = state.jobs.map((j) => `<div class="job">
+      <div><b>${esc(j.title)}</b> <span class="pill ${j.status === 'running' ? 's-in_progress' : j.status === 'failed' ? 's-blocked' : 's-done'}">${j.status}${j.agent ? ' · ' + esc(j.agent) : ''}</span>
+      ${j.result?.status ? `<span class="muted"> → ${esc(j.result.status)}</span>` : ''}${j.result?.error ? `<span class="muted"> → ${esc(j.result.error)}</span>` : ''}</div>
+      <details ${j.status === 'running' ? 'open' : ''}><summary class="muted">output</summary><pre>${esc(j.output.slice(-6000))}</pre></details>
+    </div>`).join('');
+  const past = runs.map((r) => `<div class="mem"><span><b class="by" style="color:${COLORS[r.agent]}">${esc(r.agent)}</b> ${esc(r.label)} · ${esc(r.kind)} · ${(r.tokens || 0).toLocaleString()} tok</span><span class="muted" style="flex:0 0 auto">${when(r.startedAt)}</span></div>`).join('');
+  $('jobs').innerHTML = (jobs || '') + (past ? `<h2 style="margin-top:14px">Recent runs</h2>${past}` : '') || '<div class="empty">Nothing has run yet.</div>';
+}
+
+function renderMemory() {
+  $('memory').innerHTML = state.memory.length ? state.memory.map((m) => `<div class="mem">
+      <b class="by" style="color:${COLORS[m.by] || 'var(--muted)'}">${esc(m.by)}</b><span>${esc(m.text)}</span>
+      <button onclick="forget('${m.id}')" title="Forget">×</button></div>`).join('') : '<div class="empty">Empty. Facts saved here (by you or any AI) are given to every AI on every run.</div>';
+}
+
+async function refresh() {
+  try {
+    state = await api('GET', '/api/state');
+    $('proj').textContent = state.project;
+    renderAgents(); renderTasks(); renderJobs(); renderMemory();
+  } catch (e) { console.error(e); }
+}
+
+function toggle(id) { open.has(id) ? open.delete(id) : open.add(id); renderTasks(); }
+async function runTask(id) {
+  await api('POST', `/api/tasks/${id}/run`, { agent: $('run-agent-' + id).value, review: $('run-review-' + id).checked });
+  refresh();
+}
+async function setStatus(id, status) { await api('POST', `/api/tasks/${id}`, { status }); refresh(); }
+async function forget(id) { await api('DELETE', `/api/memory/${id}`); refresh(); }
+
+$('t-add').onclick = async () => {
+  const title = $('t-title').value.trim();
+  if (!title) return $('t-title').focus();
+  const t = await api('POST', '/api/tasks', { title, description: $('t-desc').value, prefer: $('t-prefer').value });
+  $('t-title').value = $('t-desc').value = '';
+  open.add(t.id); refresh();
+};
+$('q-send').onclick = async () => {
+  const question = $('q').value.trim();
+  if (!question) return;
+  await api('POST', '/api/ask', { question, agent: $('q-agent').value });
+  $('q').value = ''; refresh();
+};
+$('m-add').onclick = async () => {
+  const text = $('m-text').value.trim();
+  if (!text) return;
+  await api('POST', '/api/memory', { text }); $('m-text').value = ''; refresh();
+};
+$('reset').onclick = async () => { await api('POST', '/api/reset-limits'); refresh(); };
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

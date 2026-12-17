@@ -1,0 +1,238 @@
+// Adapters for each AI CLI. Each agent runs through its own official CLI,
+// so it uses the login/subscription you already have (claude login, codex login, gemini auth).
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const HIVE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hive.js');
+
+// Placeholders in args: {mcpConfig} (path to a JSON MCP config), {hiveBin}, {hiveDir}, {hiveBinJson}, {hiveDirJson}, {model}.
+// The prompt is always sent on stdin, so it can be as long as needed.
+export function defaultConfig() {
+  return {
+    order: ['claude', 'codex', 'gemini'],
+    strategy: 'order', // "order" = first available in order; "most-budget-left" = the one with most budget left today
+    review: { enabled: true, maxRounds: 2 },
+    cooldownMinutes: 60,
+    timeoutMinutes: 30,
+    contextMemoryItems: 40,
+    agents: {
+      claude: {
+        enabled: true,
+        command: 'claude',
+        args: ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--mcp-config', '{mcpConfig}', '--allowedTools', 'mcp__hive'],
+        loginCommand: 'claude   (then type /login)',
+        dailyTokenBudget: 3000000,
+        strengths: ['architecture', 'refactor', 'review', 'writing'],
+      },
+      codex: {
+        enabled: true,
+        command: 'codex',
+        args: [
+          'exec', '--json', '--full-auto', '--skip-git-repo-check',
+          '-c', 'mcp_servers.hive.command="node"',
+          '-c', 'mcp_servers.hive.args=[{hiveBinJson},"mcp"]',
+          '-c', 'mcp_servers.hive.env={HIVE_DIR={hiveDirJson}}',
+          '-',
+        ],
+        loginCommand: 'codex login',
+        dailyTokenBudget: 3000000,
+        strengths: ['implementation', 'tests', 'debugging'],
+      },
+      gemini: {
+        enabled: true,
+        command: 'gemini',
+        args: ['--output-format', 'json', '--yolo'],
+        loginCommand: 'gemini   (choose "Login with Google")',
+        dailyTokenBudget: 3000000,
+        strengths: ['research', 'large-context', 'docs'],
+      },
+    },
+  };
+}
+
+const LIMIT_RE =
+  /usage limit|rate[ _-]?limit|quota|resource[_ ]exhausted|\b429\b|too many requests|limit reached|exceeded your|out of credits|credit balance is too low|hit your (usage )?limit|try again (at|in|later)/i;
+const AUTH_RE =
+  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required)|no credentials|run `?\w+ login/i;
+
+export function isInstalled(cmd) {
+  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { encoding: 'utf8' });
+  return r.status === 0;
+}
+
+function fill(args, vars) {
+  return args.map((a) => a.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)));
+}
+
+// Collect every JSON object from stdout: whole-document JSON or JSON Lines.
+function jsonObjects(stdout) {
+  const t = stdout.trim();
+  if (!t) return [];
+  try {
+    const v = JSON.parse(t);
+    return Array.isArray(v) ? v : [v];
+  } catch {}
+  const out = [];
+  for (const line of t.split('\n')) {
+    const l = line.trim();
+    if (!l.startsWith('{')) continue;
+    try {
+      out.push(JSON.parse(l));
+    } catch {}
+  }
+  return out;
+}
+
+// Pull reply text + token usage out of whatever shape each CLI prints.
+export function parseOutput(stdout) {
+  const objs = jsonObjects(stdout);
+  if (!objs.length) return { text: stdout.trim(), tokens: null, isError: false, structured: false };
+
+  let text = null;
+  let tokens = 0;
+  let sawTokens = false;
+  let isError = false;
+  let sessionId = null;
+  const addTokens = (n) => {
+    if (typeof n === 'number' && n > 0) {
+      tokens += n;
+      sawTokens = true;
+    }
+  };
+
+  for (const o of objs) {
+    // Claude Code: {type:"result", result, usage:{input_tokens, output_tokens, ...}, is_error, session_id}
+    if (o.type === 'result' && 'result' in o) {
+      text = o.result;
+      isError ||= !!o.is_error;
+      sessionId = o.session_id || sessionId;
+      if (o.usage) {
+        addTokens(o.usage.input_tokens);
+        addTokens(o.usage.output_tokens);
+        addTokens(o.usage.cache_creation_input_tokens);
+      }
+      continue;
+    }
+    // Gemini CLI: {response, stats:{models:{<name>:{tokens:{total}}}}, error}
+    if ('response' in o || o.stats) {
+      if (typeof o.response === 'string') text = o.response;
+      if (o.error) isError = true;
+      for (const m of Object.values(o.stats?.models || {})) addTokens(m?.tokens?.total);
+      continue;
+    }
+    // Codex exec --json (newer): item.completed with agent_message; turn.completed with usage
+    if (o.type === 'item.completed' && o.item?.type === 'agent_message') text = o.item.text;
+    if (o.type === 'turn.completed' && o.usage) {
+      addTokens(o.usage.input_tokens);
+      addTokens(o.usage.output_tokens);
+    }
+    if (o.type === 'turn.failed' || o.type === 'error') isError = true;
+    if (o.type === 'thread.started') sessionId = o.thread_id || sessionId;
+    // Codex (older event format): {msg:{type:"agent_message", message}} / token_count
+    if (o.msg?.type === 'agent_message') text = o.msg.message;
+    if (o.msg?.type === 'task_complete' && o.msg.last_agent_message) text = o.msg.last_agent_message;
+    if (o.msg?.type === 'token_count') {
+      const u = o.msg.info?.last_token_usage || o.msg;
+      addTokens(u.total_tokens ?? (u.input_tokens || 0) + (u.output_tokens || 0));
+    }
+    if (o.msg?.type === 'error') isError = true;
+  }
+  return { text: text ?? stdout.trim(), tokens: sawTokens ? tokens : null, isError, sessionId, structured: true };
+}
+
+// Try to read a reset time from a limit message, e.g. Claude's "limit reached|1734567890".
+export function parseResetTime(message, cooldownMinutes) {
+  const epoch = message.match(/\|(\d{10})\b/);
+  if (epoch) return new Date(Number(epoch[1]) * 1000);
+  const mins = message.match(/(?:try again|retry|resets?) in (\d+)\s*(second|minute|hour|day)s?/i);
+  if (mins) {
+    const mult = { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5 }[mins[2].toLowerCase()];
+    return new Date(Date.now() + Number(mins[1]) * mult);
+  }
+  return new Date(Date.now() + cooldownMinutes * 60000);
+}
+
+export function classifyFailure(text) {
+  if (LIMIT_RE.test(text)) return 'limit';
+  if (AUTH_RE.test(text)) return 'auth';
+  return 'error';
+}
+
+/**
+ * Run one agent with a prompt. Resolves to:
+ * { ok, text, tokens, kind: 'ok'|'limit'|'auth'|'error'|'missing'|'timeout', raw, stderr, durationMs }
+ */
+export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData } = {}) {
+  const mcpConfig = path.join(hiveDir, 'mcp.json');
+  const args = fill(agentCfg.args || [], {
+    mcpConfig,
+    hiveBin: HIVE_BIN,
+    hiveDir,
+    hiveBinJson: JSON.stringify(HIVE_BIN),
+    hiveDirJson: JSON.stringify(hiveDir),
+    model: agentCfg.model || '',
+  });
+  const env = {
+    ...process.env,
+    ...(agentCfg.env || {}),
+    HIVE_DIR: hiveDir,
+    HIVE_AGENT: name,
+    HIVE_DEPTH: String(Number(process.env.HIVE_DEPTH || 0) + 1),
+  };
+  const started = Date.now();
+
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(agentCfg.command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: process.platform === 'win32' });
+    } catch (e) {
+      return resolve({ ok: false, kind: 'missing', text: '', tokens: 0, raw: '', stderr: String(e), durationMs: 0 });
+    }
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeoutMinutes * 60000);
+
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      onData?.(String(d), 'stdout');
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+      onData?.(String(d), 'stderr');
+    });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      const kind = e.code === 'ENOENT' ? 'missing' : 'error';
+      resolve({ ok: false, kind, text: '', tokens: 0, raw: stdout, stderr: stderr + String(e), durationMs: Date.now() - started });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const parsed = parseOutput(stdout);
+      const estimate = Math.ceil((prompt.length + stdout.length) / 4);
+      const tokens = parsed.tokens ?? estimate;
+      const base = { text: parsed.text, tokens, sessionId: parsed.sessionId, raw: stdout, stderr, durationMs: Date.now() - started };
+      if (timedOut) return resolve({ ...base, ok: false, kind: 'timeout' });
+      if (code === 0 && !parsed.isError) return resolve({ ...base, ok: true, kind: 'ok' });
+      const blob = `${parsed.text}\n${stderr}\n${stdout.slice(-4000)}`;
+      resolve({ ...base, ok: false, kind: classifyFailure(blob), exitCode: code });
+    });
+
+    child.stdin.on('error', () => {});
+    child.stdin.end(prompt);
+  });
+}
+
+export function writeMcpConfig(hiveDir) {
+  const cfg = {
+    mcpServers: {
+      hive: { command: 'node', args: [HIVE_BIN, 'mcp'], env: { HIVE_DIR: hiveDir } },
+    },
+  };
+  fs.writeFileSync(path.join(hiveDir, 'mcp.json'), JSON.stringify(cfg, null, 2));
+}
