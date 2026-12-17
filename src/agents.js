@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { TOOLS_DIR, secretEnv } from './home.js';
+import { HIVE_HOME, TOOLS_DIR, secretEnv } from './home.js';
 import { createActivityParser } from './activity.js';
 import { killTree, stripAnsi } from './pty.js';
 
 export const HIVE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hive.js');
+
+const AGY_ARGS = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--dangerously-skip-permissions'];
 
 // Placeholders in args: {mcpConfig} (path to a JSON MCP config), {hiveBin}, {hiveDir}, {hiveBinJson}, {hiveDirJson}, {model}.
 // The prompt is always sent on stdin, so it can be as long as needed.
@@ -46,9 +48,9 @@ export function defaultConfig() {
       },
       gemini: {
         enabled: true,
-        command: 'gemini',
-        args: ['--output-format', 'stream-json', '--yolo'],
-        loginCommand: 'gemini   (choose "Login with Google")',
+        command: 'agy',
+        args: [...AGY_ARGS],
+        loginCommand: 'agy login',
         dailyTokenBudget: 3000000,
         strengths: ['research', 'large-context', 'docs'],
       },
@@ -56,20 +58,45 @@ export function defaultConfig() {
   };
 }
 
+// Existing projects created before Google retired personal Gemini CLI sign-in have command: "gemini".
+// Automatically upgrade those to Google's replacement Antigravity CLI ("agy").
+export function migrateAgentConfig(name, agentCfg) {
+  if (name === 'gemini' && agentCfg?.command === 'gemini') {
+    return { ...agentCfg, command: 'agy', args: [...AGY_ARGS], loginCommand: 'agy login' };
+  }
+  return agentCfg;
+}
+
 const LIMIT_RE =
   /usage limit|rate[ _-]?limit|quota|resource[_ ]exhausted|\b429\b|too many requests|limit reached|exceeded your|out of credits|credit balance is too low|hit your (usage )?limit|try again (at|in|later)/i;
 const AUTH_RE =
-  /not logged in|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required|consent)|no credentials|run `?\w+ login|set an auth method|api key not valid|manual authorization is required|must specify the gemini_api_key|failed to sign in|invalid_grant|token has been expired or revoked/i;
+  /not logged in|not authenticated|please (run )?(\/)?login|log ?in (first|again|required)|invalid api key|unauthori[sz]ed|\b401\b|authentication (failed|required|consent)|no credentials|run `?\w+ login|set an auth method|api key not valid|manual authorization is required|must specify the gemini_api_key|failed to sign in|invalid_grant|token has been expired or revoked|no longer supported for gemini code assist/i;
 
-// Find a CLI: first on your PATH, then in the copy Hive installed for you (~/.ai-hive/tools).
+// Known default install locations for native CLIs (e.g. Antigravity CLI `agy`) so Hive finds them
+// right after installation even before a new shell reloads PATH.
+function defaultBinaryPaths(cmd) {
+  if (cmd !== 'agy') return [];
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return [path.join(localAppData, 'agy', 'bin', 'agy.exe')];
+  }
+  return [path.join(os.homedir(), '.local', 'bin', 'agy')];
+}
+
+// Find a CLI: first in Hive's tools folder (~/.ai-hive/tools), then on PATH, then default install locations.
 const resolved = new Map();
+export function clearCommandCache(cmd) {
+  if (cmd) resolved.delete(cmd);
+  else resolved.clear();
+}
 export function resolveCommand(cmd) {
   if (path.isAbsolute(cmd)) return fs.existsSync(cmd) ? cmd : null;
   const local = path.join(TOOLS_DIR, 'node_modules', '.bin', process.platform === 'win32' ? `${cmd}.cmd` : cmd);
   if (fs.existsSync(local)) return local;
   if (resolved.has(cmd) && Date.now() - resolved.get(cmd).at < 30000) return resolved.get(cmd).value;
   const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { encoding: 'utf8' });
-  const value = r.status === 0 ? cmd : null;
+  let value = r.status === 0 ? cmd : null;
+  if (!value) value = defaultBinaryPaths(cmd).find((p) => fs.existsSync(p)) || null;
   resolved.set(cmd, { value, at: Date.now() });
   return value;
 }
@@ -160,7 +187,41 @@ export function parseOutput(stdout) {
     if (o.type === 'turn.failed') noteError(o.error || 'The turn failed');
     if (o.msg?.type === 'error') noteError(o.msg.message);
     if (o.type === 'result' && (o.status === 'error' || o.is_error) && o.error) noteError(o.error);
-    // Gemini CLI (stream-json): assistant message chunks, then {type:"result", status, stats:{total_tokens}}
+    // Antigravity CLI / agy (stream-json): {event:"init"|"step_update"|"result", ...}
+    if (o.event === 'init') {
+      if (o.conversation_id) sessionId = o.conversation_id;
+      continue;
+    }
+    if (o.event === 'step_update' && o.step_update) {
+      const su = o.step_update;
+      if (su.conversation_id) sessionId = su.conversation_id;
+      if (su.step_type === 'agent_response' && su.text_delta) geminiStreamText += su.text_delta;
+      continue;
+    }
+    if (o.event === 'result' && o.result) {
+      const res = o.result;
+      if (res.conversation_id) sessionId = res.conversation_id;
+      if (typeof res.response === 'string' && res.response) text = res.response;
+      else if (geminiStreamText) text = geminiStreamText;
+      if (res.status && res.status !== 'SUCCESS') {
+        isError = true;
+        if (res.error) noteError(res.error);
+      }
+      if (res.usage) addTokens(res.usage.total_tokens ?? (res.usage.input_tokens || 0) + (res.usage.output_tokens || 0));
+      continue;
+    }
+    // Antigravity CLI / agy (--output-format json): {conversation_id, status, response, error, usage}
+    if ('conversation_id' in o && 'status' in o) {
+      if (o.conversation_id) sessionId = o.conversation_id;
+      if (typeof o.response === 'string' && o.response) text = o.response;
+      if (o.status !== 'SUCCESS') {
+        isError = true;
+        if (o.error) noteError(o.error);
+      }
+      if (o.usage) addTokens(o.usage.total_tokens ?? (o.usage.input_tokens || 0) + (o.usage.output_tokens || 0));
+      continue;
+    }
+    // Legacy Gemini CLI (stream-json): assistant message chunks, then {type:"result", status, stats:{total_tokens}}
     if (o.type === 'message' && o.role === 'assistant') {
       geminiStreamText += o.content || '';
       continue;
@@ -184,10 +245,13 @@ export function parseOutput(stdout) {
       }
       continue;
     }
-    // Gemini CLI: {response, stats:{models:{<name>:{tokens:{total}}}}, error}
+    // Legacy Gemini CLI: {response, stats:{models:{<name>:{tokens:{total}}}}, error}
     if ('response' in o || o.stats) {
       if (typeof o.response === 'string') text = o.response;
-      if (o.error) isError = true;
+      if (o.error) {
+        isError = true;
+        noteError(o.error);
+      }
       for (const m of Object.values(o.stats?.models || {})) addTokens(m?.tokens?.total);
       continue;
     }
@@ -224,7 +288,7 @@ export function parseResetTime(message, cooldownMinutes) {
 }
 
 // Harmless lines the CLIs print (terminal warnings etc.); never shown as the reason something failed.
-const NOISE = /^(warning: windows 10 detected|warning: 256-color|warning: true color|⚠?\s*warning you are running gemini cli in your home directory|this warning can be disabled in \/settings|yolo mode is enabled|loaded cached credentials|data collection is disabled|approval mode overridden|.*some ui features like smooth scrolling|.*is recommended for (the best|a better) (visual )?experience)/i;
+const NOISE = /^(warning: windows 10 detected|warning: 256-color|warning: true color|⚠?\s*warning you are running gemini cli in your home directory|this warning can be disabled in \/settings|ripgrep is not available\.|yolo mode is enabled|loaded cached credentials|data collection is disabled|approval mode overridden|.*some ui features like smooth scrolling|.*is recommended for (the best|a better) (visual )?experience)/i;
 export const isNoise = (line) => NOISE.test(stripAnsi(line).trim());
 export const cleanLines = (s) => stripAnsi(s || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !isNoise(l));
 
@@ -256,8 +320,9 @@ export function sessionArgs(name, args, session) {
   if (!session?.id) return args;
   const out = [...args];
   if (name === 'claude') out.push(...(session.resume ? ['--resume', session.id] : ['--session-id', session.id]));
-  else if (name === 'gemini' && session.resume) out.push('--resume', session.id);
-  else if (name === 'codex' && session.resume) {
+  else if (name === 'gemini' && session.resume) {
+    out.push(out.includes('--input-format') ? '--conversation' : '--resume', session.id);
+  } else if (name === 'codex' && session.resume) {
     // codex exec [options] resume <id> -
     const i = out.lastIndexOf('-');
     out.splice(i >= 0 ? i : out.length, 0, 'resume', session.id);
@@ -297,18 +362,23 @@ export function permissionArgs(name, args, { mode = 'ask', allow = [], canAsk = 
   return out;
 }
 
-// Keep Gemini non-interactive in background runs (NO_BROWSER stops it from reading stdin for a browser
-// consent prompt when credentials expire) and point it at Google auth when signed in with Google.
-function geminiAuthEnv(name) {
-  if (name !== 'gemini') return {};
-  const env = { NO_BROWSER: 'true' };
-  if (!process.env.GEMINI_API_KEY && !secretEnv('gemini').GEMINI_API_KEY && fs.existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'))) {
-    env.GOOGLE_GENAI_USE_GCA = 'true';
-  }
-  return env;
+const isAgyCommand = (cmd) => /(^|[\\/])agy(\.exe)?$/i.test(String(cmd || ''));
+
+function agyApiKeySettingsPath() {
+  fs.mkdirSync(HIVE_HOME, { recursive: true });
+  const file = path.join(HIVE_HOME, 'agy-apikey.json');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ modelProvider: 'gemini' }, null, 2));
+  return file;
 }
 
-export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
+// Keep Gemini non-interactive in background runs.
+function geminiAuthEnv(name) {
+  if (name !== 'gemini') return {};
+  return { NO_BROWSER: 'true' };
+}
+
+export function runAgent(name, rawCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
+  const agentCfg = migrateAgentConfig(name, rawCfg);
   const mcpConfig = path.join(hiveDir, 'mcp.json');
   const perm = { canAsk: !!process.env.HIVE_SERVER, ...(permissions || {}) };
   const args = fill(sessionArgs(name, permissionArgs(name, upgradeArgs(name, agentCfg.args || []), perm), session), {
@@ -319,18 +389,28 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     hiveDirJson: JSON.stringify(hiveDir),
     model: agentCfg.model || '',
   });
+  const agy = name === 'gemini' && isAgyCommand(agentCfg.command);
+  if (agy && cwd && fs.existsSync(path.join(hiveDir, 'config.json'))) {
+    try {
+      writeAgyMcpConfig(cwd, hiveDir);
+    } catch {}
+  }
+  if (agy && (secretEnv('gemini').GEMINI_API_KEY || process.env.GEMINI_API_KEY) && !args.includes('--settings')) {
+    args.push('--settings', agyApiKeySettingsPath());
+  }
   const env = {
     ...process.env,
     ...secretEnv(name),
     ...(agentCfg.env || {}),
     HIVE_DIR: hiveDir,
     HIVE_AGENT: name,
-    // Gemini refuses to run in the background in a folder it hasn't been told to trust; this is your project folder.
     GEMINI_CLI_TRUST_WORKSPACE: 'true',
     ...geminiAuthEnv(name),
     HIVE_DEPTH: String(Number(process.env.HIVE_DEPTH || 0) + 1),
   };
   const started = Date.now();
+  const inputFmtIdx = args.indexOf('--input-format');
+  const streamJsonInput = inputFmtIdx >= 0 && args[inputFmtIdx + 1] === 'stream-json';
 
   return new Promise((resolve) => {
     let child;
@@ -391,7 +471,7 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     });
 
     child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
+    child.stdin.end(streamJsonInput ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' : prompt);
   });
 }
 
@@ -402,4 +482,19 @@ export function writeMcpConfig(hiveDir) {
     },
   };
   fs.writeFileSync(path.join(hiveDir, 'mcp.json'), JSON.stringify(cfg, null, 2));
+}
+
+// Antigravity CLI (`agy`) reads workspace MCP servers from <project>/.agents/mcp_config.json.
+export function writeAgyMcpConfig(root, hiveDir) {
+  const file = path.join(root, '.agents', 'mcp_config.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  let cur = {};
+  try {
+    cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {}
+  cur.mcpServers = {
+    ...(cur.mcpServers || {}),
+    hive: { command: 'node', args: [HIVE_BIN, 'mcp'], env: { HIVE_DIR: hiveDir } },
+  };
+  fs.writeFileSync(file, JSON.stringify(cur, null, 2));
 }

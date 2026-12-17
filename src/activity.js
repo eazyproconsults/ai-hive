@@ -10,6 +10,7 @@ const clip = (s, n = 220) => {
 export function createActivityParser({ cwd, onLine }) {
   let buf = '';
   let geminiText = '';
+  const seenSteps = new Set();
   const rel = (p) => {
     if (!p) return '';
     try {
@@ -36,9 +37,12 @@ export function createActivityParser({ cwd, onLine }) {
 
   function tool(name = '', input = {}) {
     const n = String(name);
-    const file = input.file_path || input.path || input.absolute_path || input.notebook_path || input.filename;
-    if (/^mcp__hive__/.test(n) || /^hive_/.test(n)) {
-      const what = n.replace(/^mcp__hive__/, '');
+    if (n === 'call_mcp_tool' && input.ToolName) {
+      return tool(input.ServerName === 'hive' ? `mcp__hive__${input.ToolName}` : input.ToolName, input.Arguments || {});
+    }
+    const file = input.file_path || input.path || input.absolute_path || input.AbsolutePath || input.TargetFile || input.notebook_path || input.filename;
+    if (/^mcp__hive__/.test(n) || /^mcp_hive_/.test(n) || /^hive_/.test(n)) {
+      const what = n.replace(/^mcp__hive__|^mcp_hive_/, '');
       const label = {
         hive_memory_search: 'Checking shared memory',
         hive_remember: `Saving to shared memory: ${input.text || ''}`,
@@ -48,15 +52,16 @@ export function createActivityParser({ cwd, onLine }) {
       }[what];
       return emit('🧠', label || `Using team tool ${what}`);
     }
-    if (/^(read|read_file|read_many_files|view)$/i.test(n)) return emit('📖', `Reading ${rel(file) || (input.paths || []).join(', ')}`);
-    if (/^(write|write_file|create_file)$/i.test(n)) return emit('✍️', `Writing ${rel(file)}`);
-    if (/^(edit|multiedit|replace|str_replace|apply_patch|edit_file)$/i.test(n)) return emit('✏️', `Editing ${rel(file)}`);
-    if (/^(bash|run_shell_command|shell|exec)$/i.test(n)) return emit('▶️', `Running: ${input.command || input.cmd || ''}`);
-    if (/^(glob|list_directory|ls|grep|search_file_content|search|find)$/i.test(n))
-      return emit('🔎', `Searching ${input.pattern || input.query || rel(input.path) || ''}`);
-    if (/^(webfetch|web_fetch|google_web_search|websearch|web_search)$/i.test(n)) return emit('🌐', `Looking up ${input.url || input.query || input.prompt || ''}`);
-    if (/^(todowrite|write_todos|update_plan)$/i.test(n)) return emit('📝', 'Updating its plan');
-    if (/^(task|agent)$/i.test(n)) return emit('🧩', `Starting a sub-task: ${input.description || ''}`);
+    if (/^(read|read_file|read_many_files|view|view_file)$/i.test(n)) return emit('📖', `Reading ${rel(file) || (input.paths || []).join(', ')}`);
+    if (/^(write|write_file|write_to_file|create_file)$/i.test(n)) return emit('✍️', `Writing ${rel(file)}`);
+    if (/^(edit|multiedit|replace|str_replace|apply_patch|edit_file|replace_file_content|multi_replace_file_content)$/i.test(n)) return emit('✏️', `Editing ${rel(file)}`);
+    if (/^(bash|run_shell_command|run_command|shell|exec)$/i.test(n)) return emit('▶️', `Running: ${input.command || input.CommandLine || input.cmd || ''}`);
+    if (/^(glob|list_directory|list_dir|ls|grep|grep_search|find_by_name|search_file_content|search|find)$/i.test(n))
+      return emit('🔎', `Searching ${input.pattern || input.Pattern || input.query || input.Query || rel(input.path || input.SearchPath || input.DirectoryPath) || ''}`);
+    if (/^(webfetch|web_fetch|read_url_content|browse|google_web_search|google_search|websearch|web_search)$/i.test(n))
+      return emit('🌐', `Looking up ${input.url || input.Url || input.query || (input.queries || [])[0] || input.prompt || ''}`);
+    if (/^(todowrite|write_todos|update_plan|update_steps)$/i.test(n)) return emit('📝', 'Updating its plan');
+    if (/^(task|agent|invoke_subagent)$/i.test(n)) return emit('🧩', `Starting a sub-task: ${input.description || ''}`);
     emit('🔧', `Using ${n}${file ? ` on ${rel(file)}` : ''}`);
   }
 
@@ -105,7 +110,36 @@ export function createActivityParser({ cwd, onLine }) {
       return;
     }
 
-    // ---------- Gemini (stream-json) ----------
+    // ---------- Antigravity CLI / agy (stream-json) ----------
+    if (o.event === 'init') return emit('🚀', `Started${o.init?.model ? ` (${o.init.model})` : ''}`);
+    if (o.event === 'step_update' && o.step_update) {
+      const su = o.step_update;
+      if (su.step_type === 'agent_response') {
+        geminiText += su.text_delta || '';
+        if (su.state === 'DONE') flushGemini();
+        return;
+      }
+      if (su.step_type === 'tool') {
+        flushGemini();
+        const key = `${su.step_index}:${su.tool_name || su.tool_info?.name || ''}`;
+        if (!seenSteps.has(key)) {
+          seenSteps.add(key);
+          tool(su.tool_name || su.tool_info?.name || '', su.tool_info?.parameters || {});
+        }
+        if (su.state === 'DONE' && su.tool_info?.error) {
+          emit('⚠️', `A step failed: ${su.tool_info.error.message || su.tool_info.error.type || 'error'}`);
+        }
+        return;
+      }
+      return;
+    }
+    if (o.event === 'result' && o.result) {
+      flushGemini();
+      const ok = o.result.status === 'SUCCESS';
+      return emit(ok ? '🏁' : '⚠️', ok ? 'Finished' : `Stopped: ${o.result.error || o.result.status || 'error'}`);
+    }
+
+    // ---------- Legacy Gemini CLI (stream-json) ----------
     if (o.type === 'init') return emit('🚀', `Started${o.model ? ` (${o.model})` : ''}`);
     if (o.type === 'message' && o.role === 'assistant') {
       geminiText += o.content || '';

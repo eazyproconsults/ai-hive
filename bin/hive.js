@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store, hiveDir } from '../src/store.js';
-import { HIVE_BIN, isInstalled } from '../src/agents.js';
+import { HIVE_BIN, isInstalled, migrateAgentConfig } from '../src/agents.js';
 import { initProject } from '../src/project.js';
 import { registerProject } from '../src/home.js';
 import { runTask, ask, agentStatus } from '../src/orchestrator.js';
@@ -77,13 +77,17 @@ async function main() {
       const s = store();
       const cfg = s.config();
       for (const name of cfg.order) {
-        const a = cfg.agents[name];
+        const a = migrateAgentConfig(name, cfg.agents[name]);
         const installed = isInstalled(a.command);
         const st = agentStatus(s, name);
         console.log(`${installed ? (st.available ? '✓' : '!') : '✕'} ${name.padEnd(7)} ${installed ? st.reason : 'not installed'}`);
         if (!installed) {
-          const pkg = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex', gemini: '@google/gemini-cli' }[name];
-          if (pkg) console.log(`    install: npm install -g ${pkg}`);
+          const installCmd = {
+            claude: 'npm install -g @anthropic-ai/claude-code',
+            codex: 'npm install -g @openai/codex',
+            gemini: process.platform === 'win32' ? 'irm https://antigravity.google/cli/install.ps1 | iex' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+          }[name];
+          if (installCmd) console.log(`    install: ${installCmd}`);
         }
         console.log(`    log in:  ${a.loginCommand}`);
       }
@@ -95,14 +99,14 @@ async function main() {
       const cmds = {
         claude: ['claude', ['mcp', 'add', '--scope', 'user', 'hive', '-e', `HIVE_DIR=${dir}`, '--', 'node', HIVE_BIN, 'mcp']],
         codex: ['codex', ['mcp', 'add', 'hive', '--env', `HIVE_DIR=${dir}`, '--', 'node', HIVE_BIN, 'mcp']],
-        gemini: ['gemini', ['mcp', 'add', '-s', 'user', '-e', `HIVE_DIR=${dir}`, 'hive', 'node', HIVE_BIN, 'mcp']],
+        gemini: ['agy', ['mcp', 'add', '-e', `HIVE_DIR=${dir}`, 'hive', '--', 'node', HIVE_BIN, 'mcp']],
       };
       for (const [name, [bin, args]] of Object.entries(cmds)) {
         if (!isInstalled(bin)) { console.log(`- ${name}: not installed, skipped`); continue; }
         const r = spawnSync(bin, args, { encoding: 'utf8' });
         console.log(`${r.status === 0 ? '✓' : '✕'} ${name}: ${bin} ${args.join(' ')}${r.status === 0 ? '' : `\n   ${(r.stderr || r.stdout).trim().split('\n')[0]}`}`);
       }
-      console.log('\nNow even when you chat with claude / codex / gemini directly, they share this hive\'s memory and tasks.');
+      console.log('\nNow even when you chat with claude / codex / agy directly, they share this hive\'s memory and tasks.');
       break;
     }
     case 'status': {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-const SKIP = new Set(['.git', 'node_modules', '.hive', '.gemini', '.claude', '.codex', '.venv', 'venv', '__pycache__', '.next', '.cache']);
+const SKIP = new Set(['.git', 'node_modules', '.hive', '.agents', '.gemini', '.claude', '.codex', '.venv', 'venv', '__pycache__', '.next', '.cache']);
 const MAX_FILES = 50000;
 
 /** Map of relative path -> "size:mtime" for every file in the project (skipping tool folders). */

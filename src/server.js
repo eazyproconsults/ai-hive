@@ -443,7 +443,7 @@ export function startServer({ port = 4321, open = true } = {}) {
       err(404, 'Folder not found');
     }
     const items = entries
-      .filter((e) => !['.git', '.hive', '.gemini', 'node_modules', '.DS_Store'].includes(e.name))
+      .filter((e) => !['.git', '.hive', '.agents', '.gemini', 'node_modules', '.DS_Store'].includes(e.name))
       .map((e) => {
         const full = path.join(dir, e.name);
         let st = null;
