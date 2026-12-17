@@ -37,7 +37,7 @@ Don't have a subscription? Each card also has **"Use an API key instead"** (bill
 - **Board:** tasks in To do → Working → In review → Done columns. Click a task to start it, see who did what, read the handoff notes and reviews, or pick which AI starts.
 - **Ask the team:** quick questions from the Board. Whichever AI has quota left answers.
 - **Memory:** facts every AI gets on every run ("We use Tailwind", "Never touch /legacy"). The AIs add to it themselves too.
-- **Activity:** live output from the AI that's working, and a history of every run with tokens used.
+- **Watching it work:** while a task runs, its card on the Board shows what the AI is doing right now ("Reading index.html", "Running: npm test", "Editing app.js") and a timer. Click the card, or the green "working" chip at the top, for the full step-by-step feed with a **Stop** button. The **Activity** tab shows the same feed for everything that's running, plus a history of every run and the tokens it used.
 - **Settings:** the order AIs are tried in, daily token budgets, and whether reviews are on.
 
 The AIs edit files in the project folder directly, because nobody is there to click "allow" during an automated run. Keep your code in git (or a backup) so you can review and undo changes.

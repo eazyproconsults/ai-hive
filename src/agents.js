@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOOLS_DIR, secretEnv } from './home.js';
+import { createActivityParser } from './activity.js';
+import { killTree } from './pty.js';
 
 export const HIVE_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hive.js');
 
@@ -22,7 +24,7 @@ export function defaultConfig() {
       claude: {
         enabled: true,
         command: 'claude',
-        args: ['-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', '--mcp-config', '{mcpConfig}', '--allowedTools', 'mcp__hive'],
+        args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--mcp-config', '{mcpConfig}', '--allowedTools', 'mcp__hive'],
         loginCommand: 'claude   (then type /login)',
         dailyTokenBudget: 3000000,
         strengths: ['architecture', 'refactor', 'review', 'writing'],
@@ -44,7 +46,7 @@ export function defaultConfig() {
       gemini: {
         enabled: true,
         command: 'gemini',
-        args: ['--output-format', 'json', '--yolo'],
+        args: ['--output-format', 'stream-json', '--yolo'],
         loginCommand: 'gemini   (choose "Login with Google")',
         dailyTokenBudget: 3000000,
         strengths: ['research', 'large-context', 'docs'],
@@ -113,7 +115,19 @@ export function parseOutput(stdout) {
     }
   };
 
+  let geminiStreamText = '';
   for (const o of objs) {
+    // Gemini CLI (stream-json): assistant message chunks, then {type:"result", status, stats:{total_tokens}}
+    if (o.type === 'message' && o.role === 'assistant') {
+      geminiStreamText += o.content || '';
+      continue;
+    }
+    if (o.type === 'result' && !('result' in o) && o.stats) {
+      text = geminiStreamText || text;
+      if (o.status === 'error') isError = true;
+      addTokens(o.stats.total_tokens ?? (o.stats.input_tokens || 0) + (o.stats.output_tokens || 0));
+      continue;
+    }
     // Claude Code: {type:"result", result, usage:{input_tokens, output_tokens, ...}, is_error, session_id}
     if (o.type === 'result' && 'result' in o) {
       text = o.result;
@@ -150,7 +164,7 @@ export function parseOutput(stdout) {
     }
     if (o.msg?.type === 'error') isError = true;
   }
-  return { text: text ?? stdout.trim(), tokens: sawTokens ? tokens : null, isError, sessionId, structured: true };
+  return { text: text ?? (geminiStreamText || stdout.trim()), tokens: sawTokens ? tokens : null, isError, sessionId, structured: true };
 }
 
 // Try to read a reset time from a limit message, e.g. Claude's "limit reached|1734567890".
@@ -173,11 +187,23 @@ export function classifyFailure(text) {
 
 /**
  * Run one agent with a prompt. Resolves to:
- * { ok, text, tokens, kind: 'ok'|'limit'|'auth'|'error'|'missing'|'timeout', raw, stderr, durationMs }
+ * { ok, text, tokens, kind: 'ok'|'limit'|'auth'|'error'|'missing'|'timeout'|'cancelled', raw, stderr, durationMs }
  */
-export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData } = {}) {
+// Projects created before streaming was added have "--output-format json" saved in
+// their config, which prints nothing until the very end. Switch those to streaming.
+export function upgradeArgs(name, args = []) {
+  const out = [...args];
+  const i = out.indexOf('--output-format');
+  if (i >= 0 && out[i + 1] === 'json' && (name === 'claude' || name === 'gemini')) {
+    out[i + 1] = 'stream-json';
+    if (name === 'claude' && !out.includes('--verbose')) out.splice(i + 2, 0, '--verbose');
+  }
+  return out;
+}
+
+export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal } = {}) {
   const mcpConfig = path.join(hiveDir, 'mcp.json');
-  const args = fill(agentCfg.args || [], {
+  const args = fill(upgradeArgs(name, agentCfg.args || []), {
     mcpConfig,
     hiveBin: HIVE_BIN,
     hiveDir,
@@ -205,13 +231,22 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let cancelled = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      killTree(child.pid);
     }, timeoutMinutes * 60000);
+    const onAbort = () => {
+      cancelled = true;
+      killTree(child.pid);
+    };
+    if (signal?.aborted) onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const activity = createActivityParser({ cwd, onLine: (l) => onActivity?.(l) });
 
     child.stdout.on('data', (d) => {
       stdout += d;
+      activity.push(String(d));
       onData?.(String(d), 'stdout');
     });
     child.stderr.on('data', (d) => {
@@ -225,10 +260,13 @@ export function runAgent(name, agentCfg, prompt, { cwd, hiveDir, timeoutMinutes 
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      activity.end();
       const parsed = parseOutput(stdout);
       const estimate = Math.ceil((prompt.length + stdout.length) / 4);
       const tokens = parsed.tokens ?? estimate;
       const base = { text: parsed.text, tokens, sessionId: parsed.sessionId, raw: stdout, stderr, durationMs: Date.now() - started };
+      if (cancelled) return resolve({ ...base, ok: false, kind: 'cancelled' });
       if (timedOut) return resolve({ ...base, ok: false, kind: 'timeout' });
       if (code === 0 && !parsed.isError) return resolve({ ...base, ok: true, kind: 'ok' });
       const blob = `${parsed.text}\n${stderr}\n${stdout.slice(-4000)}`;

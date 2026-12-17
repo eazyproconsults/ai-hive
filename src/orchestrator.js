@@ -148,13 +148,14 @@ function recordUsage(store, name, result, cooldownMinutes) {
  * Run a prompt on the best available agent, failing over to the next one on limits,
  * auth problems or a missing CLI. Returns { agent, result, failures[] }.
  */
-export async function runWithFailover(store, buildPrompt, { prefer, exclude = [], label = 'work', taskId = null, onEvent } = {}) {
+export async function runWithFailover(store, buildPrompt, { prefer, exclude = [], label = 'work', taskId = null, onEvent, signal } = {}) {
   const cfg = store.config();
   const tried = [...exclude];
   const failures = [];
   let previousFailure = null;
 
   while (true) {
+    if (signal?.aborted) return { agent: null, result: null, failures, cancelled: true, error: 'Stopped by you' };
     const agent = pickAgent(store, { prefer, exclude: tried });
     if (!agent) {
       const why = cfg.order.map((n) => `${n}: ${agentStatus(store, n).reason}`).join('; ');
@@ -170,6 +171,8 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
       hiveDir: store.dir,
       timeoutMinutes: cfg.timeoutMinutes,
       onData: (chunk, stream) => onEvent?.({ type: 'output', agent, chunk, stream }),
+      onActivity: (line) => onEvent?.({ type: 'activity', agent, label, ...line }),
+      signal,
     });
     recordUsage(store, agent, result, cfg.cooldownMinutes);
     store.saveRun({ ...run, finishedAt: now(), kind: result.kind, tokens: result.tokens, durationMs: result.durationMs, text: result.text, stderr: result.stderr?.slice(-5000) });
@@ -178,6 +181,11 @@ export async function runWithFailover(store, buildPrompt, { prefer, exclude = []
     if (result.ok) {
       log(`✓ ${agent} finished (${result.tokens} tokens, ${(result.durationMs / 1000).toFixed(0)}s)`);
       return { agent, result, failures };
+    }
+
+    if (result.kind === 'cancelled') {
+      if (taskId) store.updateTask(taskId, {}, { by: 'user', event: 'stopped', summary: `Stopped ${agent} during ${label}. Anything it already changed stays in the folder; "Continue" picks up from there.` });
+      return { agent: null, result, failures, cancelled: true, error: 'Stopped by you' };
     }
 
     log(`✗ ${agent} stopped: ${result.kind}${result.kind === 'limit' ? ' — switching AI' : ''}`);
@@ -205,7 +213,7 @@ function absorbHandoff(store, task, agent, text, event) {
 /**
  * Full loop for one task: work → review by another AI → fix → re-review … → done.
  */
-export async function runTask(store, taskId, { agent: forced, review, onEvent } = {}) {
+export async function runTask(store, taskId, { agent: forced, review, onEvent, signal } = {}) {
   const cfg = store.config();
   let task = store.task(taskId);
   const reviewOn = review ?? cfg.review?.enabled !== false;
@@ -220,8 +228,12 @@ export async function runTask(store, taskId, { agent: forced, review, onEvent } 
     const work = await runWithFailover(
       store,
       (prevFail) => workPrompt(store, store.task(task.id), { previousFailure: prevFail, reviewFeedback: feedback }),
-      { prefer: forced || lastWorker || task.prefer, label: round ? `fix round ${round}` : 'work', taskId: task.id, onEvent }
+      { prefer: forced || lastWorker || task.prefer, label: round ? `fix round ${round}` : 'work', taskId: task.id, onEvent, signal }
     );
+    if (work.cancelled) {
+      store.updateTask(task.id, { status: 'todo' });
+      return { status: 'stopped' };
+    }
     if (!work.agent) {
       store.updateTask(task.id, { status: 'blocked' }, { by: 'hive', event: 'blocked', summary: work.error });
       return { status: 'blocked', error: work.error };
@@ -243,8 +255,12 @@ export async function runTask(store, taskId, { agent: forced, review, onEvent } 
     const rev = await runWithFailover(
       store,
       () => reviewPrompt(store, store.task(task.id), work.agent, h.summary || work.result.text.slice(-2000)),
-      { exclude: [work.agent], label: 'review', taskId: task.id, onEvent }
+      { exclude: [work.agent], label: 'review', taskId: task.id, onEvent, signal }
     );
+    if (rev.cancelled) {
+      store.updateTask(task.id, { status: 'todo' });
+      return { status: 'stopped' };
+    }
     if (!rev.agent) {
       store.updateTask(task.id, { status: 'done' }, { by: 'hive', event: 'done (unreviewed)', summary: `No other AI free to review: ${rev.error}` });
       return { status: 'done', reviewed: false, agent: work.agent };
@@ -270,7 +286,7 @@ export async function runTask(store, taskId, { agent: forced, review, onEvent } 
 }
 
 /** One-off question to a specific AI (used by `hive ask` and the hive_ask_agent MCP tool). */
-export async function ask(store, prompt, { agent, failover = true, from } = {}) {
+export async function ask(store, prompt, { agent, failover = true, from, onEvent, signal } = {}) {
   const depth = Number(process.env.HIVE_DEPTH || 0);
   if (depth >= 3) return { agent: null, error: 'Too many nested agent-to-agent calls (max depth 3).' };
   const framed = `${from ? `Your teammate ${from} asks you:\n` : ''}${prompt}\n\n# Shared project memory\n${memoryBlock(store)}`;
@@ -280,7 +296,7 @@ export async function ask(store, prompt, { agent, failover = true, from } = {}) 
     if (!st.available) return { agent: null, error: `${agent} unavailable: ${st.reason}` };
     exclude = store.config().order.filter((n) => n !== agent);
   }
-  const r = await runWithFailover(store, () => framed, { prefer: agent, label: `ask${from ? ` from ${from}` : ''}`, exclude });
+  const r = await runWithFailover(store, () => framed, { prefer: agent, label: `ask${from ? ` from ${from}` : ''}`, exclude, onEvent, signal });
   if (!r.agent) return { agent: null, error: r.error };
   return { agent: r.agent, text: r.result.text, tokens: r.result.tokens };
 }

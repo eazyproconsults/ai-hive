@@ -50,7 +50,7 @@
   nav button { border: 0; background: none; padding: 7px 12px; color: var(--muted); border-radius: 8px; }
   nav button.on { color: var(--ink); background: var(--soft); }
   nav button .dotcount { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
-  .agent-dots { margin-left: auto; display: flex; gap: 12px; }
+  .agent-dots { display: flex; gap: 12px; flex: none; }
   .agent-dot { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
   .agent-dot i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
   .agent-dot.ready i { background: var(--ok); }
@@ -129,6 +129,21 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; }
   .meter { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; min-width: 80px; }
   .meter i { display: block; height: 100%; }
+  .feed { list-style: none; margin: 10px 0 0; padding: 0; max-height: 360px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .feed li { display: flex; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--line); font-size: 13px; align-items: baseline; }
+  .feed li .ic { width: 20px; text-align: center; flex: none; }
+  .feed li .tx { flex: 1; min-width: 0; word-break: break-word; }
+  .feed li .tm { color: var(--muted); font-size: 11.5px; flex: none; font-variant-numeric: tabular-nums; }
+  .live-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .live-head .big { font-weight: 600; font-size: 15px; }
+  .pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: pulse 1.6s infinite; flex: none; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 8px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .quiet-note { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+  #workingChip { flex: 1 1 0; min-width: 0; display: flex; justify-content: flex-end; }
+  .working-chip { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 5px 10px; border-radius: 99px; background: var(--ok-bg); color: var(--ok); cursor: pointer; max-width: 100%; min-width: 0; }
+  .working-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tcard .now { font-size: 12.5px; margin-top: 7px; padding: 6px 8px; border-radius: 7px; background: var(--ok-bg); color: var(--ink); display: flex; gap: 6px; }
+  .tcard .now span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 10px 16px; border-radius: 10px; z-index: 40; font-size: 13.5px; max-width: 90vw; }
 </style>
 </head>
@@ -141,6 +156,7 @@
       <button id="newProjectBtn" title="New project">+ Project</button>
     </div>
     <nav id="nav"></nav>
+    <div id="workingChip"></div>
     <div class="agent-dots" id="agentDots"></div>
   </div>
 </header>
@@ -194,9 +210,55 @@ function patch(el, html) {
   el.querySelectorAll('input[id], textarea[id], select[id]').forEach((i) => (keep[i.id] = i.type === 'checkbox' ? i.checked : i.value));
   const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
   const sel = focus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const scrolls = {};
+  el.querySelectorAll('[data-scroll]').forEach((x) => (scrolls[x.dataset.scroll] = { top: x.scrollTop, atBottom: x.scrollHeight - x.scrollTop - x.clientHeight < 30 }));
   el.innerHTML = html;
+  el.querySelectorAll('[data-scroll]').forEach((x) => {
+    const sv = scrolls[x.dataset.scroll];
+    if (x.classList.contains('feed') && (!sv || sv.atBottom)) x.scrollTop = x.scrollHeight; // follow new activity
+    else if (sv) x.scrollTop = sv.top;
+  });
   for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i && !i.dataset.fresh) i.type === 'checkbox' ? (i.checked = v) : (i.value = v); }
   if (focus) { const f = document.getElementById(focus); if (f) { f.focus(); try { f.setSelectionRange(...sel); } catch {} } }
+}
+
+// ---------------- live progress ----------------
+function ago(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+function dur(a, b) {
+  const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+const tick = (iso, suffix = '') => `<span class="tick" data-since="${esc(iso)}" data-suffix="${esc(suffix)}">${ago(iso)}${esc(suffix)}</span>`;
+setInterval(() => document.querySelectorAll('.tick').forEach((e) => (e.textContent = ago(e.dataset.since) + (e.dataset.suffix || ''))), 1000);
+
+const STEP = { work: 'is working on it', review: 'is reviewing the work' };
+const stepText = (j) => j.step?.startsWith('fix') ? 'is fixing what the reviewer found' : j.step?.startsWith('ask') ? 'is answering' : STEP[j.step] || 'is starting…';
+const jobFor = (taskId) => (S.state?.jobs || []).find((j) => j.taskId === taskId);
+const lastLine = (j) => [...(j.activity || [])].reverse().find((a) => a.icon !== '▶') || j.activity?.[j.activity.length - 1];
+
+function liveFeed(j, { open = true } = {}) {
+  const running = j.status === 'running';
+  const quietFor = (Date.now() - new Date(j.lastActivityAt).getTime()) / 1000;
+  const items = (j.activity || []).map((a) => `<li><span class="ic">${esc(a.icon)}</span><span class="tx">${esc(a.text)}</span><span class="tm">${new Date(a.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span></li>`).join('');
+  const head = running
+    ? `<div class="live-head"><span class="pulse"></span><span class="big">${j.agent ? `${who(j.agent)} ${stepText(j)}` : 'Starting…'}</span>
+         <span class="muted small">running ${tick(j.startedAt)} · last activity ${tick(j.lastActivityAt, ' ago')}</span><span class="grow"></span>
+         <button class="danger" onclick="stopJob('${j.id}')">Stop</button></div>
+       ${quietFor > 90 ? `<div class="quiet-note">No new activity for a while. The AI may be thinking about a big step or waiting on a slow command. It is stopped automatically after ${(S.state?.config?.timeoutMinutes) || 30} minutes, or you can press Stop.</div>` : ''}`
+    : `<div class="live-head"><span class="big">${j.status === 'stopped' ? '⏹ Stopped' : j.status === 'failed' || j.result?.error ? '⚠️ ' + esc(j.result?.error || 'Failed') : j.result?.status === 'blocked' ? '⚠️ Blocked' : '✅ Finished'}${j.result?.status && !['stopped', 'answered'].includes(j.result.status) ? ` <span class="pill">${esc(j.result.status)}</span>` : ''}</span>
+         <span class="muted small">${when(j.startedAt)}${j.finishedAt ? ` · took ${dur(j.startedAt, j.finishedAt)}` : ''}</span></div>`;
+  const answer = j.kind === 'ask' && j.result?.answer ? `<div style="margin-top:10px"><b>${who(j.result.agent)} answered:</b><pre>${esc(j.result.answer)}</pre></div>` : '';
+  const list = `<ul class="feed" data-scroll="feed-${j.id}">${items || '<li class="muted"><span class="ic"><span class="spinner"></span></span><span class="tx">Waiting for the first step…</span></li>'}</ul>`;
+  return `${head}${answer}${running || open ? list : `<details><summary>What happened (${(j.activity || []).length} steps)</summary>${list}</details>`}`;
+}
+function stopJob(id) {
+  if (!confirm('Stop this AI now? Anything it already changed stays in your project folder.')) return;
+  act(async () => { await api('POST', `/api/jobs/${id}/stop`); toast('Stopping…'); await refresh(); });
 }
 
 // ---------------- data ----------------
@@ -227,6 +289,10 @@ function renderHeader() {
   const tabs = [['board', 'Board'], ['accounts', 'Accounts'], ['memory', 'Memory'], ['activity', 'Activity'], ['settings', 'Settings']];
   $('nav').innerHTML = tabs.map(([k, label]) => `<button class="${S.view === k ? 'on' : ''}" onclick="go('${k}')">${label}${
     k === 'activity' && running ? `<span class="dotcount">${running}</span>` : k === 'accounts' && S.accounts && signedIn < 3 ? `<span class="dotcount">${3 - signedIn}</span>` : ''}</button>`).join('');
+  const live = (S.state?.jobs || []).filter((j) => j.status === 'running');
+  $('workingChip').innerHTML = live.length
+    ? `<div class="working-chip" onclick="${live[0].taskId ? `openDrawer('${live[0].taskId}')` : `go('activity')`}" title="Click to watch"><span class="pulse"></span><span>${esc(name(live[0].agent) || 'Hive')} working · ${esc(live[0].title)}${live.length > 1 ? ` (+${live.length - 1})` : ''}</span></div>`
+    : '';
   $('agentDots').innerHTML = AGENTS.map((a) => {
     const acc = (S.accounts || []).find((x) => x.name === a);
     const st = (S.state?.agents || []).find((x) => x.name === a);
@@ -371,7 +437,6 @@ function renderBoard() {
   else if (S.accounts && connected === 1) banner = `<div class="banner info"><span class="grow">Only one AI is connected. Connect a second one so they can review each other's work and take over when one hits its limit.</span><button onclick="go('accounts')">Connect another</button></div>`;
   const byCol = { todo: [], in_progress: [], review: [], done: [] };
   for (const t of S.state.tasks) (byCol[t.status === 'blocked' ? 'todo' : t.status] || byCol.todo).push(t);
-  const runningTitles = new Set(S.state.jobs.filter((j) => j.status === 'running').map((j) => j.title));
   const html = `${banner}
     <div class="board-top">
       <button class="primary big" onclick="openModal('task')">+ New task</button>
@@ -380,20 +445,21 @@ function renderBoard() {
         <button onclick="askTeam()">Ask</button></div>
     </div>
     <div class="columns">${COLS.map(([k, label]) => `<div class="col"><h2><span>${label}</span><span>${byCol[k].length}</span></h2>
-      ${byCol[k].map((t) => taskCard(t, runningTitles.has(t.title))).join('') || `<div class="muted small" style="padding:10px 2px">${k === 'todo' ? 'Nothing waiting.' : '—'}</div>`}</div>`).join('')}</div>`;
+      ${byCol[k].map((t) => taskCard(t, S.state.jobs.find((j) => j.taskId === t.id && j.status === 'running'))).join('') || `<div class="muted small" style="padding:10px 2px">${k === 'todo' ? 'Nothing waiting.' : '—'}</div>`}</div>`).join('')}</div>`;
   patch($('main'), html);
 }
-function taskCard(t, running) {
+function taskCard(t, job) {
   const last = [...t.history].reverse().find((h) => h.summary);
-  const status = t.status === 'blocked' ? '<span class="pill bad">blocked</span>' : running ? '<span class="pill warn"><span class="spinner"></span> running</span>' : '';
+  const status = t.status === 'blocked' ? '<span class="pill bad">blocked</span>' : job ? `<span class="pill ok"><span class="pulse" style="width:7px;height:7px"></span> ${esc(name(job.agent) || 'starting')} · ${tick(job.startedAt)}</span>` : '';
+  const now = job && lastLine(job);
   return `<div class="tcard" onclick="openDrawer('${t.id}')">
     <div class="t">${esc(t.title)}</div>
-    ${last ? `<div class="last">${esc(last.summary)}</div>` : ''}
+    ${now ? `<div class="now"><span>${esc(now.icon)}</span><span>${esc(now.text)}</span></div>` : last ? `<div class="last">${esc(last.summary)}</div>` : ''}
     <div class="meta">${status}${t.assignee ? `<span class="pill">${who(t.assignee)}</span>` : ''}${t.reviews.length ? `<span class="pill">${t.reviews.length} review${t.reviews.length > 1 ? 's' : ''}</span>` : ''}<span class="muted small" style="margin-left:auto">${when(t.updatedAt)}</span></div></div>`;
 }
 function askTeam() {
   const q = $('askInput').value.trim(); if (!q) return;
-  act(async () => { await api('POST', '/api/ask', { question: q, agent: $('askAgent').value }); $('askInput').value = ''; toast('Asked. The answer will appear in Activity.'); await refresh(); });
+  act(async () => { await api('POST', '/api/ask', { question: q, agent: $('askAgent').value }); $('askInput').value = ''; toast('Asked. Opening Activity so you can watch the answer come in.'); await refresh(); go('activity'); });
 }
 
 // ---------------- drawer: task details ----------------
@@ -404,22 +470,22 @@ function renderLayer() {
   if (S.drawer && S.state) {
     const t = S.state.tasks.find((x) => x.id === S.drawer);
     if (!t) { S.drawer = null; L.innerHTML = ''; return; }
-    const running = S.state.jobs.some((j) => j.status === 'running' && j.title === t.title);
-    const job = S.state.jobs.find((j) => j.title === t.title);
-    const html = `<div class="overlay" onclick="closeLayer()"></div><div class="drawer">
+    const job = jobFor(t.id);
+    const running = job?.status === 'running';
+    const html = `<div class="overlay" onclick="closeLayer()"></div><div class="drawer" data-scroll="drawer">
       <button class="close" onclick="closeLayer()">×</button>
       <div class="muted small">${t.id} · created ${when(t.createdAt)}</div>
       <h1 style="margin:6px 0 8px">${esc(t.title)}</h1>
       ${t.description ? `<p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
       <div class="card pad" style="margin:16px 0">
-        ${running ? `<div><span class="spinner"></span> <b>${who(job.agent)}</b> is working on this…</div><details open><summary>Live output</summary><pre>${esc(job.output.slice(-5000))}</pre></details>` : `
+        ${running ? liveFeed(job) : `
         <div class="row" style="flex-wrap:wrap">
           <select id="runAgent" style="width:auto"><option value="">Best available AI</option>${AGENTS.map((a) => `<option value="${a}" ${t.prefer === a ? 'selected' : ''}>${name(a)}</option>`).join('')}</select>
           <label class="row small" style="gap:6px"><input type="checkbox" id="runReview" ${S.state.config.review?.enabled !== false ? 'checked' : ''} style="width:auto"> Another AI reviews it</label>
           <span class="grow"></span>
           <button class="primary" onclick="runTask('${t.id}')">${t.status === 'done' ? 'Run again' : t.history.length > 2 ? 'Continue' : 'Start'}</button>
         </div>
-        ${job && job.status !== 'running' && job.result ? `<div class="small" style="margin-top:10px">Last run: <b>${esc(job.result.status || job.status)}</b>${job.result.error ? ' · ' + esc(job.result.error) : ''}</div>` : ''}`}
+        ${job ? `<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">${liveFeed(job, { open: false })}</div>` : ''}`}
       </div>
       <h2>What happened</h2>
       <ul class="hist">${t.history.slice().reverse().map((h) => `<li><span class="muted small">${when(h.at)}</span> · ${AGENTS.includes(h.by) ? who(h.by) : `<b>${esc(name(h.by))}</b>`} ${esc(h.event)}${h.summary ? `<div class="muted">${esc(h.summary)}</div>` : ''}</li>`).join('')}</ul>
@@ -506,14 +572,18 @@ function renderActivity() {
   if (!S.current) return patch($('main'), noProject());
   if (!S.state) return;
   const jobs = S.state.jobs;
-  patch($('main'), `<h1>Activity</h1><p class="lead">What your AIs are doing right now, and everything they've done in this project.</p>
-    <div class="two"><div class="card pad"><h2>Live</h2>${jobs.map((j) => `<div style="padding:10px 0;border-bottom:1px solid var(--line)">
-        <div class="row"><b class="grow">${esc(j.kind === 'ask' ? 'Question: ' : '')}${esc(j.title)}</b>
-        <span class="pill ${j.status === 'running' ? 'warn' : j.status === 'failed' || j.result?.error || j.result?.status === 'blocked' ? 'bad' : 'ok'}">${j.status === 'running' ? '<span class="spinner"></span> ' + esc(name(j.agent) || 'starting') : esc(j.result?.status || j.status)}</span></div>
-        ${j.result?.error ? `<div class="result-bad small">${esc(j.result.error)}</div>` : ''}
-        <details ${j.status === 'running' || j.kind === 'ask' ? 'open' : ''}><summary>${j.kind === 'ask' ? 'Answer' : 'Output'}</summary><pre>${esc(j.output.slice(-6000) || '…')}</pre></details></div>`).join('') || '<div class="muted">Nothing running. Start a task from the Board.</div>'}</div>
-      <div class="card pad"><h2>History</h2><table><tr><th>When</th><th>AI</th><th>Step</th><th>Result</th><th>Tokens</th></tr>
-        ${S.state.runs.map((r) => `<tr><td class="small muted">${when(r.startedAt)}</td><td>${who(r.agent)}</td><td>${esc(r.label)}</td><td><span class="pill ${r.kind === 'ok' ? 'ok' : r.kind === 'limit' ? 'warn' : 'bad'}">${r.kind === 'ok' ? 'done' : esc(r.kind)}</span></td><td class="small">${fmt(r.tokens)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No runs yet.</td></tr>'}</table></div></div>`);
+  const running = jobs.filter((j) => j.status === 'running');
+  const done = jobs.filter((j) => j.status !== 'running');
+  const block = (j) => `<div class="card pad" style="margin-bottom:14px">
+      <div class="muted small" style="margin-bottom:6px">${j.kind === 'ask' ? 'Question' : 'Task'}: <b style="color:var(--ink)">${esc(j.title)}</b>${j.taskId ? ` · <button class="link small" onclick="openDrawer('${j.taskId}')">open task</button>` : ''}</div>
+      ${liveFeed(j, { open: j.status === 'running' || j.kind === 'ask' })}</div>`;
+  patch($('main'), `<h1>Activity</h1><p class="lead">Watch your AIs work, step by step: files they read and edit, commands they run, and what they say. This page updates by itself.</p>
+    <div class="two"><div>
+      <h2>Running now</h2>${running.map(block).join('') || '<div class="card pad muted" style="margin-bottom:14px">Nothing is running. Start a task from the Board.</div>'}
+      ${done.length ? `<h2 style="margin-top:18px">Earlier (since Hive started)</h2>${done.map(block).join('')}` : ''}
+    </div>
+    <div class="card pad" style="align-self:start"><h2>All runs in this project</h2><table><tr><th>When</th><th>AI</th><th>Step</th><th>Result</th><th>Tokens</th></tr>
+        ${S.state.runs.map((r) => `<tr><td class="small muted">${when(r.startedAt)}</td><td>${who(r.agent)}</td><td>${esc(r.label)}</td><td><span class="pill ${r.kind === 'ok' ? 'ok' : r.kind === 'limit' || r.kind === 'cancelled' ? 'warn' : 'bad'}">${r.kind === 'ok' ? 'done' : r.kind === 'cancelled' ? 'stopped' : esc(r.kind)}</span></td><td class="small">${fmt(r.tokens)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No runs yet.</td></tr>'}</table></div></div>`);
 }
 
 // ---------------- settings ----------------
@@ -559,7 +629,12 @@ async function refresh() {
   loadAccounts().then(() => {
     if (S.accounts && !S.accounts.some((a) => a.signedIn) && !localStorage.hiveView) go('accounts');
   });
-  setInterval(() => { if (!document.hidden) refresh(); }, 2500);
+  const loop = async () => {
+    if (!document.hidden) await refresh().catch(() => {});
+    const busy = (S.state?.jobs || []).some((j) => j.status === 'running');
+    setTimeout(loop, busy ? 1200 : 3000);
+  };
+  setTimeout(loop, 1200);
   setInterval(() => { if (!document.hidden && !Object.values(S.sessions).some((s) => s.status === 'running')) loadAccounts().catch(() => {}); }, 15000);
 })();
 </script>

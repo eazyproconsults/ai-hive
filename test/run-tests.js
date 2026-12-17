@@ -47,7 +47,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 delete process.env.HIVE_DIR;
 process.env.HIVE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-unit-home-'));
 
-const { parseOutput, parseResetTime, classifyFailure } = await import('../src/agents.js');
+const { parseOutput, parseResetTime, classifyFailure, upgradeArgs } = await import('../src/agents.js');
+const { createActivityParser } = await import('../src/activity.js');
 const { parseHandoff, parseVerdict } = await import('../src/orchestrator.js');
 
 await test('parses Claude, Codex and Gemini output + tokens', () => {
@@ -59,6 +60,35 @@ await test('parses Claude, Codex and Gemini output + tokens', () => {
   assert.deepEqual([g.text, g.tokens], ['hey', 42]);
   const plain = parseOutput('just text');
   assert.deepEqual([plain.text, plain.tokens], ['just text', null]);
+});
+
+await test('turns Claude, Codex and Gemini stream events into plain-English activity', () => {
+  const lines = [];
+  const p = createActivityParser({ cwd: '/proj', onLine: (l) => lines.push(l.text) });
+  const ev = [
+    { type: 'system', subtype: 'init', model: 'opus' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/proj/src/app.js' } }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'mcp__hive__hive_remember', input: { text: 'Use pnpm' } }] } },
+    { type: 'item.started', item: { type: 'command_execution', command: 'ls' } },
+    { type: 'item.completed', item: { type: 'file_change', changes: [{ path: '/proj/index.html' }] } },
+    { type: 'tool_use', tool_name: 'replace', parameters: { file_path: '/proj/a.css' } },
+    { type: 'message', role: 'assistant', content: 'Hel', delta: true },
+    { type: 'message', role: 'assistant', content: 'lo', delta: true },
+    { type: 'result', status: 'success', stats: {} },
+  ];
+  const text = ev.map((e) => JSON.stringify(e)).join('\n');
+  p.push(text.slice(0, 50)); // arrives in arbitrary chunks
+  p.push(text.slice(50) + '\n');
+  p.end();
+  assert.deepEqual(lines, [
+    'Started (opus)', 'Reading src/app.js', 'Running: npm test', 'Saving to shared memory: Use pnpm',
+    'Running: ls', 'Editing index.html', 'Editing a.css', 'Hello', 'Finished',
+  ]);
+  const g = parseOutput(ev.slice(7).map((e) => JSON.stringify(e)).join('\n').replace('"stats":{}', '"stats":{"total_tokens":99}'));
+  assert.deepEqual([g.text, g.tokens], ['Hello', 99]);
+  assert.deepEqual(upgradeArgs('claude', ['-p', '--output-format', 'json', '--x']), ['-p', '--output-format', 'stream-json', '--verbose', '--x']);
+  assert.deepEqual(upgradeArgs('gemini', ['--output-format', 'json']), ['--output-format', 'stream-json']);
 });
 
 await test('detects limits / auth and reads reset times', () => {
@@ -227,6 +257,43 @@ await test('web app: projects, tasks run with review, security checks', async ()
     const cfg = json(dir, 'config.json');
     assert.deepEqual([cfg.order[0], cfg.agents.gemini.dailyTokenBudget], ['gemini', 5000]);
     assert.match(await (await fetch(base)).text(), /<title>Hive<\/title>/);
+  } finally {
+    child.kill();
+  }
+});
+
+await test('web app: live step-by-step progress while an AI works, and Stop', async () => {
+  const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
+  const { child, call } = await startApp(dir, { MOCK_DELAY_MS: '700' });
+  try {
+    const t = (await call('POST', '/api/tasks', { title: 'Slow task', run: true })).body;
+    let job;
+    for (let i = 0; i < 40; i++) {
+      job = (await call('GET', '/api/state')).body.jobs[0];
+      if (job.activity.some((a) => a.text.startsWith('Running:'))) break;
+      await sleep(150);
+    }
+    assert.equal(job.status, 'running');
+    assert.equal(job.taskId, t.id);
+    assert.equal(job.agent, 'claude');
+    const texts = job.activity.map((a) => a.text);
+    assert.ok(texts.includes('Claude is working on it'), texts.join(' | '));
+    assert.ok(texts.some((x) => x.startsWith('Reading ') && x.endsWith('hello.txt')), texts.join(' | '));
+    assert.ok(texts.includes('Running: npm test'), texts.join(' | '));
+
+    await call('POST', `/api/jobs/${job.id}/stop`);
+    for (let i = 0; i < 40 && job.status === 'running'; i++) {
+      await sleep(150);
+      job = (await call('GET', '/api/state')).body.jobs[0];
+    }
+    assert.equal(job.status, 'stopped');
+    assert.ok(job.activity.some((a) => a.text.includes('stopped by you')));
+    const task = json(dir, 'tasks.json')[0];
+    assert.equal(task.status, 'todo');
+    assert.ok(task.history.some((h) => h.by === 'user' && h.event === 'stopped'));
+    // nothing else was started after the stop (no failover to another AI)
+    await sleep(800);
+    assert.equal(json(dir, 'tasks.json')[0].history.filter((h) => h.by === 'codex' || h.by === 'gemini').length, 0);
   } finally {
     child.kill();
   }

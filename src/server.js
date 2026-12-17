@@ -12,6 +12,7 @@ import { runAgent, defaultConfig, writeMcpConfig } from './agents.js';
 import { HIVE_HOME, listProjects, selectProject, removeProject, getProject } from './home.js';
 import { initProject } from './project.js';
 import * as accounts from './accounts.js';
+import { stripAnsi } from './pty.js';
 
 const APP_HTML = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'app.html');
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -36,23 +37,61 @@ export function startServer({ port = 4321, open = true } = {}) {
     return { project: p, store: new Store(path.join(p.path, '.hive')) };
   };
 
-  const track = (projectId, kind, title, fn) => {
+  // A background job (task run or question) with a live, human-readable activity feed.
+  const track = (projectId, kind, title, fn, taskId = null) => {
     const list = jobs.get(projectId) || [];
     jobs.set(projectId, list);
-    const job = { id: Date.now().toString(36), kind, title, status: 'running', agent: null, output: '', startedAt: new Date().toISOString() };
+    const controller = new AbortController();
+    const job = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      kind,
+      title,
+      taskId,
+      status: 'running',
+      agent: null,
+      step: null,
+      startedAt: new Date().toISOString(),
+      stepStartedAt: new Date().toISOString(),
+      lastActivityAt: new Date().toISOString(),
+      activity: [], // { at, agent, icon, text }
+      output: '',
+    };
+    Object.defineProperty(job, 'controller', { value: controller, enumerable: false });
     list.unshift(job);
     list.splice(20);
+    const add = (agent, icon, text) => {
+      const at = new Date().toISOString();
+      job.activity.push({ at, agent, icon, text });
+      if (job.activity.length > 300) job.activity.splice(0, job.activity.length - 300);
+      job.lastActivityAt = at;
+      job.output = (job.output + `${icon} ${text}\n`).slice(-20000);
+    };
     const onEvent = (e) => {
       if (e.type === 'start') {
         job.agent = e.agent;
-        job.output += `\n── ${e.label}: ${e.agent} ──\n`;
+        job.step = e.label;
+        job.stderrShown = 0;
+        job.stepStartedAt = new Date().toISOString();
+        const what = e.label === 'review' ? 'is reviewing the work' : e.label.startsWith('fix') ? 'is fixing what the reviewer found' : e.label.startsWith('ask') ? 'is answering' : 'is working on it';
+        add(e.agent, '▶', `${e.agent[0].toUpperCase() + e.agent.slice(1)} ${what}`);
       }
-      if (e.type === 'output' && e.stream === 'stdout') job.output = (job.output + e.chunk).slice(-20000);
-      if (e.type === 'end') job.output += `\n── ${e.agent}: ${e.kind}, ${e.tokens} tokens ──\n`;
+      if (e.type === 'activity') add(e.agent, e.icon, e.text);
+      if (e.type === 'output' && e.stream === 'stderr') {
+        // messages the AI tool prints on its error channel (warnings, "please log in", …)
+        for (const line of stripAnsi(e.chunk).split('\n').map((l) => l.trim()).filter(Boolean)) {
+          if (job.stderrShown >= 40) break;
+          job.stderrShown = (job.stderrShown || 0) + 1;
+          add(e.agent, '🖥', line.length > 220 ? line.slice(0, 219) + '…' : line);
+        }
+      }
+      if (e.type === 'end') {
+        const label = { ok: 'done', limit: 'hit its usage limit, switching to another AI', auth: 'is not signed in, switching', timeout: 'took too long and was stopped', cancelled: 'stopped by you', missing: 'is not installed' }[e.kind] || `stopped (${e.kind})`;
+        add(e.agent, e.kind === 'ok' ? '✅' : e.kind === 'cancelled' ? '⏹' : '⚠️', `${e.agent[0].toUpperCase() + e.agent.slice(1)} ${label} · ${(e.tokens || 0).toLocaleString()} tokens`);
+      }
     };
-    fn(onEvent)
-      .then((r) => Object.assign(job, { status: 'finished', result: r }))
-      .catch((err) => Object.assign(job, { status: 'failed', result: { error: err.message } }));
+    fn(onEvent, controller.signal)
+      .then((r) => Object.assign(job, { status: r?.status === 'stopped' || controller.signal.aborted ? 'stopped' : 'finished', result: r, finishedAt: new Date().toISOString() }))
+      .catch((err) => Object.assign(job, { status: 'failed', result: { error: err.message }, finishedAt: new Date().toISOString() }));
     return job;
   };
 
@@ -138,7 +177,7 @@ export function startServer({ port = 4321, open = true } = {}) {
     const cfg = store.config();
     return {
       project,
-      config: { order: cfg.order, strategy: cfg.strategy, review: cfg.review, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
+      config: { order: cfg.order, strategy: cfg.strategy, review: cfg.review, timeoutMinutes: cfg.timeoutMinutes, budgets: Object.fromEntries(cfg.order.map((n) => [n, cfg.agents[n]?.dailyTokenBudget || null])) },
       agents: cfg.order.map((n) => agentStatus(store, n)),
       tasks: store.tasks().slice().reverse(),
       memory: store.memory().slice().reverse(),
@@ -151,15 +190,15 @@ export function startServer({ port = 4321, open = true } = {}) {
     const b = await body(req);
     if (!b.title) err(400, 'A task needs a title');
     const t = store.addTask({ title: b.title, description: b.description || '', prefer: b.prefer || null });
-    if (b.run) track(project.id, 'task', t.title, (onEvent) => runTask(store, t.id, { onEvent }));
+    if (b.run) track(project.id, 'task', t.title, (onEvent, signal) => runTask(store, t.id, { onEvent, signal }), t.id);
     return t;
   });
   route('POST', /^\/api\/tasks\/(\w+)\/run$/, async (req, m) => {
     const { project, store } = storeFor(req);
     const b = await body(req);
     const t = store.task(m[1]);
-    if ((jobs.get(project.id) || []).some((j) => j.status === 'running' && j.title === t.title)) err(409, 'This task is already running');
-    return track(project.id, 'task', t.title, (onEvent) => runTask(store, t.id, { agent: b.agent || undefined, review: b.review, onEvent }));
+    if ((jobs.get(project.id) || []).some((j) => j.status === 'running' && j.taskId === t.id)) err(409, 'This task is already running');
+    return track(project.id, 'task', t.title, (onEvent, signal) => runTask(store, t.id, { agent: b.agent || undefined, review: b.review, onEvent, signal }), t.id);
   });
   route('POST', /^\/api\/tasks\/(\w+)$/, async (req, m) => {
     const { store } = storeFor(req);
@@ -180,11 +219,17 @@ export function startServer({ port = 4321, open = true } = {}) {
     const { project, store } = storeFor(req);
     const b = await body(req);
     if (!b.question) err(400, 'Type a question');
-    return track(project.id, 'ask', b.question.slice(0, 80), async (onEvent) => {
-      const r = await ask(store, b.question, { agent: b.agent || undefined });
-      onEvent({ type: 'output', stream: 'stdout', chunk: r.text || r.error || '' });
-      return r;
+    return track(project.id, 'ask', b.question.slice(0, 80), async (onEvent, signal) => {
+      const r = await ask(store, b.question, { agent: b.agent || undefined, onEvent, signal });
+      return r.agent ? { status: 'answered', agent: r.agent, answer: r.text } : { status: 'failed', error: r.error };
     });
+  });
+  route('POST', /^\/api\/jobs\/(\w+)\/stop$/, (req, m) => {
+    const { project } = storeFor(req);
+    const job = (jobs.get(project.id) || []).find((j) => j.id === m[1]);
+    if (!job) err(404, 'Not found');
+    if (job.status === 'running') job.controller.abort();
+    return { ok: true };
   });
   route('POST', /^\/api\/memory$/, async (req) => storeFor(req).store.remember((await body(req)).text, 'user'));
   route('DELETE', /^\/api\/memory\/(\w+)$/, (req, m) => ({ ok: storeFor(req).store.forget(m[1]) }));
