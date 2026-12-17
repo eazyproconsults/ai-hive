@@ -559,6 +559,15 @@ await test('phone access: QR code SVG generator and LAN/Tailscale URL discovery'
   );
 });
 
+await test('phone access: a device on the network cannot dodge the passcode rate limit with fake forwarded addresses', async () => {
+  const { clientKey } = await import('../src/remote.js');
+  const lan = (fwd) => ({ socket: { remoteAddress: '192.168.1.50' }, headers: { 'x-forwarded-for': fwd } });
+  assert.equal(clientKey(lan('1.1.1.1')), '192.168.1.50');
+  assert.equal(clientKey(lan('2.2.2.2')), '192.168.1.50');
+  const viaLocalProxy = { socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: { 'x-forwarded-for': '100.64.0.9' } };
+  assert.equal(clientKey(viaLocalProxy), '100.64.0.9', 'tailscale serve on this computer passes the real phone address');
+});
+
 await test('web app: phone/remote access (passcode, QR pairing, rotation, rate limit, local-only controls)', async () => {
   const dir = project({ claude: 'ok', codex: 'ok', gemini: 'ok' });
   const { child, base, call } = await startApp(dir);

@@ -126,8 +126,12 @@ export function clearSessionCookie() {
 // Per-IP brute-force guard for passcode attempts (10 failures per 5 minutes).
 const failures = new Map();
 export function clientKey(req) {
-  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return fwd || req.socket?.remoteAddress || 'unknown';
+  const addr = req.socket?.remoteAddress || 'unknown';
+  // Only trust a forwarded address from a proxy on this computer (e.g. tailscale serve). A device on the
+  // network could otherwise send a different made-up address with each guess and never be rate limited.
+  if (!isLoopbackAddr(addr)) return addr;
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+  return fwd || addr;
 }
 export function isRateLimited(req) {
   const now = Date.now();

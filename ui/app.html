@@ -235,6 +235,11 @@
     .composer .hint { display: none; }
     #approvals { right: max(12px, env(safe-area-inset-right)); left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); width: auto; }
   }
+  @media (max-width: 700px) {
+    .chat-head { align-items: flex-start; }
+    .chat-head .where { flex-wrap: wrap; }
+    .chat-head .where code { max-width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -729,7 +734,7 @@ function fileRow(p, kind, v) {
   }
   const tag = { created: '<span class="pill ok">new</span>', modified: '<span class="pill">changed</span>', deleted: '<span class="pill bad">deleted</span>' }[kind];
   return `<div><div class="fchip">${tag}<span class="fn" title="${esc(p)}">${esc(p)}</span>${kind !== 'deleted'
-    ? `<button onclick="openFile(${esc(JSON.stringify(p))})">Open</button><button onclick="openFile(${esc(JSON.stringify(p))}, true)">Show in folder</button>` : ''}</div>${prev}</div>`;
+    ? `<button onclick="openFile(${esc(JSON.stringify(p))})">Open</button>${S.isLocal ? `<button onclick="openFile(${esc(JSON.stringify(p))}, true)">Show in folder</button>` : ''}` : ''}</div>${prev}</div>`;
 }
 function filesBlock(f, v) {
   if (!f) return '';
@@ -737,7 +742,7 @@ function filesBlock(f, v) {
   if (!all.length) return '';
   const shown = all.slice(0, 12);
   return `<div class="files"><div class="lbl">Files in your project folder (${all.length})</div>${shown.map(([p, k]) => fileRow(p, k, v)).join('')}${
-    all.length > shown.length ? `<div class="muted small">…and ${all.length - shown.length} more. <button class="link" onclick="openFile('')">Open the folder</button></div>` : ''}</div>`;
+    all.length > shown.length ? `<div class="muted small">…and ${all.length - shown.length} more. ${S.isLocal ? `<button class="link" onclick="openFile('')">Open the folder</button>` : ''}</div>` : ''}</div>`;
 }
 function stepsBlock(steps) {
   if (!steps?.length) return '';
@@ -808,7 +813,7 @@ function renderChat() {
       <div class="s">${t.lastMessage ? `${t.lastMessage.role === 'user' ? 'You: ' : t.lastMessage.agent && t.lastMessage.agent !== 'hive' ? name(t.lastMessage.agent) + ': ' : ''}${esc(t.lastMessage.text.replace(/[*`#]+/g, ''))}` : esc(t.description || '')}</div></div>`).join('') || '<div class="muted small" style="padding:14px">No chats yet.</div>'}</div></div>`;
 
   const root = S.state.project?.path || '';
-  const where = `<div class="where" title="Everything the AIs make or change is saved here, on this computer">📁 Saved in <code>${esc(root)}</code><button style="padding:2px 9px;font-size:12px" onclick="openFile('')">Open folder</button></div>`;
+  const where = `<div class="where" title="Everything the AIs make or change is saved here, on this computer">📁 Saved in <code>${esc(root)}</code>${S.isLocal ? `<button style="padding:2px 9px;font-size:12px" onclick="openFile('')">Open folder</button>` : ''}</div>`;
   let right;
   if (!S.chat) {
     const ideas = ['Build a simple landing page for my business', 'Turn the video in uploads/ into 3 short clips with captions', 'Write a README for this project', 'Find and fix bugs in this code'];
