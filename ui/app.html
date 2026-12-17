@@ -441,7 +441,7 @@ function accountCard(a) {
   } else {
     const t = S.tests[a.name];
     body = `<div><b>${esc(a.detail || 'Connected')}</b><div class="muted small">${esc(a.method || '')}${a.version ? ' · ' + esc(a.version) : ''}</div></div>
-      ${t ? `<div class="${t.running ? 'muted' : t.ok ? 'result-ok' : 'result-bad'} small">${t.running ? '<span class="spinner"></span> Sending a test message…' : t.ok ? `✓ Working. It replied “${esc(t.reply.trim().slice(0, 60))}” (${fmt(t.tokens)} tokens)` : `✕ ${esc(t.kind)}: ${esc(t.reply.slice(0, 200))}`}</div>` : ''}
+      ${t ? `<div class="${t.running ? 'muted' : t.ok ? 'result-ok' : 'result-bad'} small">${t.running ? '<span class="spinner"></span> Sending a test message…' : t.ok ? `✓ Working. It replied “${esc(t.reply.trim().slice(0, 60))}” (${fmt(t.tokens)} tokens)` : `✕ ${esc(t.kind)}: ${esc(t.reply.slice(0, 350))}`}</div>` : ''}
       <div class="row"><button onclick="testAgent('${a.name}')" ${t?.running ? 'disabled' : ''}>Test connection</button><span class="grow"></span>
       <button class="link danger" onclick="signOut('${a.name}')">Sign out</button></div>`;
   }
