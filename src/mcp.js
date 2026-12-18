@@ -140,7 +140,7 @@ export function startMcpServer() {
       }
       if (method === 'ping') return send({ id, result: {} });
       if (method === 'tools/list') {
-        return send({ id, result: { tools: [...TOOLS, ...(me() === 'claude' ? [APPROVE] : [])].map(({ run, ...t }) => t) } });
+        return send({ id, result: { tools: [...TOOLS, ...(['codex', 'gemini'].includes(me()) ? [] : [APPROVE])].map(({ run, ...t }) => t) } });
       }
       if (method === 'tools/call') {
         const tool = [...TOOLS, APPROVE].find((t) => t.name === params.name);

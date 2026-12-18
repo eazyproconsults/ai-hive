@@ -180,6 +180,25 @@ await test('failures show the AI tool real error, not harmless terminal warnings
   assert.deepEqual(extractLoginUrls(wrapped), ['https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&state=abc123&client_id=test.apps.googleusercontent.com']);
 });
 
+await test('Claude gets the approval tool even when its MCP server starts with a bare environment (Windows)', async () => {
+  const { writeClaudeMcpConfig } = await import('../src/agents.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-mcpcfg-'));
+  process.env.HIVE_SERVER = 'http://127.0.0.1:4321';
+  const file = writeClaudeMcpConfig(dir);
+  delete process.env.HIVE_SERVER;
+  const hive = JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.hive;
+  assert.equal(hive.env.HIVE_AGENT, 'claude');
+  assert.equal(hive.env.HIVE_SERVER, 'http://127.0.0.1:4321');
+  // start it like Claude on Windows does: only the env from the config, nothing inherited
+  const bare = { ...hive.env, PATH: process.env.PATH, HOME: dir, USERPROFILE: dir };
+  const r = spawnSync(hive.command, hive.args, {
+    env: bare, encoding: 'utf8', timeout: 10000,
+    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n' + JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n',
+  });
+  const list = r.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((m) => m.id === 2);
+  assert.ok(list.result.tools.some((t) => t.name === 'hive_approve'), r.stderr);
+});
+
 await test('parses handoff and verdict', () => {
   const h = parseHandoff('work\n## HANDOFF\nstatus: partial\nsummary: did A\nnext_steps: do B\nmemory:\n- fact one\n- <durable fact worth remembering, or leave empty>\n');
   assert.deepEqual([h.status, h.summary, h.next, h.memory], ['partial', 'did A', 'do B', ['fact one']]);

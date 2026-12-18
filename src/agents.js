@@ -379,7 +379,14 @@ function geminiAuthEnv(name) {
 
 export function runAgent(name, rawCfg, prompt, { cwd, hiveDir, timeoutMinutes = 30, onData, onActivity, signal, session, permissions } = {}) {
   const agentCfg = migrateAgentConfig(name, rawCfg);
-  const mcpConfig = path.join(hiveDir, 'mcp.json');
+  let mcpConfig = path.join(hiveDir, 'mcp.json');
+  // Claude (on Windows especially) starts MCP servers without passing on our environment, so the
+  // hive tool server wouldn't know it serves Claude or where to send approval requests. Spell it out.
+  if (name === 'claude') {
+    try {
+      mcpConfig = writeClaudeMcpConfig(hiveDir);
+    } catch {}
+  }
   const perm = { canAsk: !!process.env.HIVE_SERVER, ...(permissions || {}) };
   const args = fill(sessionArgs(name, permissionArgs(name, upgradeArgs(name, agentCfg.args || []), perm), session), {
     mcpConfig,
@@ -473,6 +480,16 @@ export function runAgent(name, rawCfg, prompt, { cwd, hiveDir, timeoutMinutes = 
     child.stdin.on('error', () => {});
     child.stdin.end(streamJsonInput ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' : prompt);
   });
+}
+
+export function writeClaudeMcpConfig(hiveDir) {
+  const file = path.join(hiveDir, 'mcp.claude.json');
+  const env = { HIVE_DIR: hiveDir, HIVE_AGENT: 'claude', HIVE_DEPTH: String(Number(process.env.HIVE_DEPTH || 0) + 1) };
+  if (process.env.HIVE_SERVER) env.HIVE_SERVER = process.env.HIVE_SERVER;
+  if (process.env.HIVE_HOME) env.HIVE_HOME = process.env.HIVE_HOME;
+  const cfg = { mcpServers: { hive: { command: process.execPath, args: [HIVE_BIN, 'mcp'], env } } };
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
+  return file;
 }
 
 export function writeMcpConfig(hiveDir) {
